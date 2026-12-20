@@ -911,6 +911,7 @@ class DataBridgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = WorkspaceFixture(Path(directory))
             release = half_block_release()
+            dump(fixture.root / "状态" / "session-index-v5.json", release["sessions"])
             release_path = fixture.root / "状态" / "first-half-r01.json"
             dump(release_path, release)
             preview = dry_run_release(fixture.root, release_path=release_path)
@@ -939,7 +940,8 @@ class DataBridgeTests(unittest.TestCase):
             }
             executor.readback.return_value = {
                 "status": "DB read back",
-                "active_not_sync": [],
+                "active_not_sync": 0,
+                "rows": [{"id": n} for n in range(101, 107)],
             }
             backup = MagicMock()
             backup.before.return_value = "operation-1"
@@ -950,6 +952,8 @@ class DataBridgeTests(unittest.TestCase):
                 patch("fitness_data_bridge.publisher.sys.platform", "darwin"),
                 patch("fitness_data_bridge.publisher.SQLitePlanExecutor", return_value=executor),
                 patch("fitness_data_bridge.publisher.BackupManager", return_value=backup),
+                patch("fitness_data_bridge.publisher.preflight_calendar",
+                      return_value={"status": "Calendar ready"}) as preflight,
                 patch("fitness_data_bridge.publisher.launch_synfit") as launch,
                 patch(
                     "fitness_data_bridge.publisher.wait_for_sync",
@@ -971,6 +975,7 @@ class DataBridgeTests(unittest.TestCase):
                     database=fixture.root / "Xunji.db",
                 )
             self.assertEqual("succeeded", receipt["status"])
+            preflight.assert_called_once()
             launch.assert_called_once_with()
             wait.assert_called_once()
             executor.write.assert_called_once()

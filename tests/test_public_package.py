@@ -36,6 +36,13 @@ class PublicPackageTests(unittest.TestCase):
             self.assertFalse((plugin_root / "tools").exists())
             self.assertFalse((plugin_root / ".git").exists())
             self.assertIn("runtime contract", (plugin_root / "AGENTS.md").read_text(encoding="utf-8"))
+            runtime = subprocess.run(
+                [sys.executable, str(plugin_root / "scripts" / "fitness_data_bridge_release.py"), "--help"],
+                cwd=plugin_root, check=False, capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(0, runtime.returncode, runtime.stderr)
+            self.assertIn("--resume-receipt", runtime.stdout)
+            self.assertIn("calendar_absent_scope", (plugin_root / "scripts" / "calendar_eventkit.swift").read_text())
             self.assertEqual("PASS", result["privacy_scan"])
             self.assertEqual("shujian-component-release", result["package_type"])
             self.assertEqual("shujian-agent", result["marketplace_owner"])

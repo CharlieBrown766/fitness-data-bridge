@@ -21,6 +21,8 @@ struct DeleteSpec: Decodable {
 struct Plan: Decodable {
     let calendar_events: [EventSpec]
     let calendar_delete_scope: [DeleteSpec]
+    let calendar_previous_events: [EventSpec]?
+    let calendar_absent_scope: [DeleteSpec]
 }
 
 enum BridgeError: Error, CustomStringConvertible {
@@ -155,7 +157,9 @@ func matchingEvents(
     let selectedCalendars = try calendars(named: calendarName, in: store)
     let (start, end) = try dayBounds(date)
     let predicate = store.predicateForEvents(withStart: start, end: end, calendars: selectedCalendars)
-    return store.events(matching: predicate).filter { $0.title == title }
+    return store.events(matching: predicate).filter {
+        $0.title == title && $0.startDate >= start && $0.startDate < end
+    }
 }
 
 func exactEvent(_ spec: EventSpec, in store: EKEventStore) throws -> EKEvent {
@@ -165,11 +169,11 @@ func exactEvent(_ spec: EventSpec, in store: EKEventStore) throws -> EKEvent {
         date: spec.date,
         title: spec.title,
         store: store
-    ).filter {
-        abs($0.startDate.timeIntervalSince(expectedStart)) < 1.0 &&
-        Int(($0.endDate.timeIntervalSince($0.startDate) / 60.0).rounded()) == spec.duration_minutes
-    }
-    guard matches.count == 1 else {
+    )
+    guard matches.count == 1,
+          abs(matches[0].startDate.timeIntervalSince(expectedStart)) < 1.0,
+          abs(matches[0].endDate.timeIntervalSince(expectedStart) - Double(spec.duration_minutes) * 60) < 1.0
+    else {
         throw BridgeError.message(
             "Expected exactly one EventKit event: \(spec.date) \(spec.title); found \(matches.count)"
         )
@@ -195,6 +199,13 @@ func eventResult(_ event: EKEvent, spec: EventSpec) throws -> [String: Any] {
 }
 
 func inspect(_ plan: Plan, store: EKEventStore) throws -> [[String: Any]] {
+    for old in plan.calendar_absent_scope {
+        let matches = try matchingEvents(calendarName: old.calendar, date: old.date,
+                                         title: old.title, store: store)
+        guard matches.isEmpty else {
+            throw BridgeError.message("Previous Calendar event remains: \(old.date) \(old.title)")
+        }
+    }
     return try plan.calendar_events.map { spec in
         try eventResult(try exactEvent(spec, in: store), spec: spec)
     }
@@ -213,17 +224,45 @@ func repair(_ plan: Plan, store: EKEventStore) throws {
     try store.commit()
 }
 
-func replace(_ plan: Plan, store: EKEventStore) throws {
+// Check every source and destination before staging a single removal.
+// Repeat the check at commit time even after the pre-database preflight.
+func replacementTargets(_ plan: Plan, store: EKEventStore) throws -> [EKEvent] {
+    var targets: [EKEvent] = []
     for scope in plan.calendar_delete_scope {
-        let matches = try matchingEvents(
-            calendarName: scope.calendar,
-            date: scope.date,
-            title: scope.title,
-            store: store
-        )
-        for event in matches {
-            try store.remove(event, span: .thisEvent, commit: false)
+        let matches = try matchingEvents(calendarName: scope.calendar, date: scope.date,
+                                         title: scope.title, store: store)
+        guard matches.count <= 1 else {
+            throw BridgeError.message("Ambiguous Calendar target: \(scope.date) \(scope.title)")
         }
+        if let previous = plan.calendar_previous_events {
+            let expected = previous.filter {
+                $0.calendar == scope.calendar && $0.date == scope.date && $0.title == scope.title
+            }
+            guard expected.count == matches.count else {
+                throw BridgeError.message("Unexpected Calendar identity: \(scope.date) \(scope.title)")
+            }
+            if let spec = expected.first {
+                let event = try exactEvent(spec, in: store)
+                let actual = try eventResult(event, spec: spec)
+                guard actual["notes"] as? String == normalizedNotes(spec.notes),
+                      actual["reminder_at"] as? [String] == spec.reminder_at.sorted(),
+                      actual["default_alarm_suppressed"] as? Bool == true,
+                      !event.hasRecurrenceRules else {
+                    throw BridgeError.message("Calendar details changed since the previous receipt")
+                }
+            }
+        }
+        targets.append(contentsOf: matches)
+    }
+    if let previous = plan.calendar_previous_events, targets.count != previous.count {
+        throw BridgeError.message("Incomplete previous Calendar event scope")
+    }
+    return targets
+}
+
+func replace(_ plan: Plan, store: EKEventStore) throws {
+    for event in try replacementTargets(plan, store: store) {
+        try store.remove(event, span: .thisEvent, commit: false)
     }
     for spec in plan.calendar_events {
         let event = EKEvent(eventStore: store)
@@ -241,7 +280,7 @@ func replace(_ plan: Plan, store: EKEventStore) throws {
 
 do {
     guard CommandLine.arguments.count == 2 else {
-        throw BridgeError.message("Usage: calendar_eventkit.swift <status|request-access|inspect|repair|replace>")
+        throw BridgeError.message("Usage: calendar_eventkit.swift <status|request-access|preflight|inspect|repair|replace>")
     }
     let mode = CommandLine.arguments[1]
     let store = EKEventStore()
@@ -277,6 +316,9 @@ do {
     let input = FileHandle.standardInput.readDataToEndOfFile()
     let plan = try JSONDecoder().decode(Plan.self, from: input)
     switch mode {
+    case "preflight":
+        let targets = try replacementTargets(plan, store: store)
+        emit(["status": "Calendar ready", "replace_count": targets.count])
     case "inspect":
         let events = try inspect(plan, store: store)
         emit(["status": "Calendar read back", "event_count": events.count, "events": events])

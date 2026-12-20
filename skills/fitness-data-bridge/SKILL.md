@@ -1,10 +1,10 @@
 ---
 name: fitness-data-bridge
-description: Use when reading or refreshing Xunji and Apple Health data, previewing or publishing one governed Fitness v5.1 half-Block release, or repairing its Apple Calendar notes and reminders as an exact authorized batch.
+description: Use when reading or refreshing Xunji and Apple Health data, previewing, rescheduling, publishing or recovering one governed Fitness v5.1 half-Block release, or repairing its Apple Calendar notes and reminders as an exact authorized batch.
 ---
 
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-11-12 18:03
+> Modified time: 2026-12-20 00:43
 
 # Fitness Data Bridge
 
@@ -12,9 +12,9 @@ description: Use when reading or refreshing Xunji and Apple Health data, preview
 2. Use [operations.md](references/operations.md) to choose exactly one adapter operation.
 3. Treat the Fitness Planner half-Block release, its sessions and personal-data bindings as inputs. Never choose exercises, dose, loads, dates, progression, or lifecycle transitions.
 4. Keep credentials, cache, facts, backups, receipts and external-source provenance in the workspace paths declared by the connector registry.
-5. Default every external mutation to dry-run. Live plan publication accepts one confirmed v5.1 `first_half` or `second_half` release revision. Bind authorization to its release hash, ordered session IDs and replacement window; then perform one backup-before, one Xunji transaction for all strength and home-core sessions, one SynFit launch, one Calendar batch, and one unified database/Calendar readback and receipt. Never publish or verify the contained sessions one by one. The single-session command is compatibility-only.
+5. Default every external mutation to dry-run. Live plan publication accepts one confirmed v5.1 `first_half` or `second_half` release revision. Bind authorization to the release hash, ordered session IDs and replacement window. For revisions and recovery, also bind the projection hash. A new publication with Xunji targets uses one backup-before, one transaction for all scheduled strength and home-core sessions and one SynFit launch. Write scheduled Calendar events in one batch and verify one unified receipt. Never publish or verify the contained sessions one by one. The single-session command is compatibility-only.
 6. Calendar repair is release-scoped and may replace only the projected event notes and alarms. It must bind a fresh one-time authorization to the exact release and projection, preserve event identity, start, end and calendar, update the batch once through EventKit, set and verify the per-event default-alert suppression state, and verify every note and alarm timestamp.
-7. Do not alter completed Xunji rows, infer an action mapping absent from personal action capabilities, reuse an authorization, or silently continue after partial cross-system failure. A later release revision retains completed sessions in the governed release identity but projects only its scheduled sessions into the replacement batch.
+7. Do not alter completed Xunji rows, infer an action mapping absent from personal action capabilities, reuse an authorization, or silently continue after partial cross-system failure. A revision retains terminal and unchanged published sessions in its identity and projects only scheduled sessions. Match previous receipts by session, preserve Calendar details on date moves and verify the exact old and new identities. Block running, ambiguous, edited or missing records. Use the [recovery route](references/operations.md#recover-an-interrupted-publication) for a partial publication. Never replay its database transaction.
 8. Project `paired_left_right_per_set` as one Mac-local Xunji set row containing `weight` and `left_weight`, with movement-level `singleSide: true`. When refreshing facts, also accept the API/watch transport alias `leftWeight`; expose both raw record-set counts and normalized side-set counts. Keep an explicit session-to-Xunji date/title identity map in the projection and publication receipt.
 9. Xunji training experience and action notes are user-feedback surfaces. Keep the training experience empty during publication and export only explicit natural-language `settings.user_facing_instruction` plus a necessary translated duration instruction to an action note. Never write provenance, intent labels, IDs, hashes, or internal markers into either field.
 10. For a requested multi-week refresh, enumerate every natural-week start in the requested interval and refresh each exact week; do not treat `latest_summary.md` as proof that intervening weeks exist. Require the stable post-SynFit settle check before marking each week planning-eligible.

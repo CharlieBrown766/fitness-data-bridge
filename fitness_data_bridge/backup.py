@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import sys
@@ -99,7 +100,7 @@ def _now() -> datetime:
 
 
 def _operation_id() -> str:
-    return _now().strftime("%Y%m%d_%H%M%S")
+    return _now().strftime("%Y%m%d_%H%M%S_%f")
 
 
 class BackupManager:
@@ -160,6 +161,37 @@ class BackupManager:
             raise WriteGateError(
                 f"Backup operation stage is {pending.get('stage')}, expected {stage}"
             )
+        return pending
+
+    def verify_recovery(self, operation_id: str) -> dict[str, Any]:
+        """Check snapshot identity and integrity without comparing a pre-write DB to the live one."""
+        if not isinstance(operation_id, str) or not operation_id:
+            raise WriteGateError("Missing recovery backup operation ID")
+        state = self.status()
+        pending = state.get("pending")
+        if pending is None:
+            pending = state.get("confirmed")
+            stages = {"confirmed"}
+        else:
+            stages = {"before", "after"}
+        if (
+            not isinstance(pending, dict)
+            or pending.get("operation_id") != operation_id
+            or pending.get("stage") not in stages
+        ):
+            raise WriteGateError("Recovery needs the matching pending or latest confirmed backup")
+        directory = (self.root / "snapshots" / operation_id).resolve()
+        if directory.parent != (self.root / "snapshots").resolve():
+            raise WriteGateError("Invalid backup directory")
+        snapshots = ("before",) if pending["stage"] == "before" else ("before", "after")
+        for stage in snapshots:
+            target = (self.layout.root / pending.get(f"{stage}_path", "")).resolve()
+            if (
+                target.parent != directory
+                or not target.is_file()
+                or sha256_file(target) != pending.get(f"{stage}_sha256")
+            ):
+                raise WriteGateError(f"Cannot verify {stage} backup for recovery")
         return pending
 
     def pending_before_matches_source(
@@ -235,12 +267,22 @@ class BackupManager:
     def cleanup(self, *, targets: list[Path], confirmation: str) -> list[Path]:
         if confirmation != "DELETE-LISTED-BACKUP-TARGETS":
             raise WriteGateError("Cleanup requires the exact confirmation phrase")
-        protected = {self.status_path.resolve()}
         root = self.root.resolve()
+        protected = {root, self.status_path.resolve()}
+        pending = self.status().get("pending")
+        if pending:
+            protected.add((root / "snapshots" / pending["operation_id"]).resolve())
         resolved: list[Path] = []
         for target in targets:
             candidate = target.expanduser().resolve()
-            if not candidate.is_relative_to(root) or candidate in protected:
+            if (
+                not candidate.is_relative_to(root)
+                or candidate in protected
+                or any(
+                    candidate in path.parents or (path != root and path in candidate.parents)
+                    for path in protected
+                )
+            ):
                 raise WriteGateError(f"Refusing cleanup target: {target}")
             if not candidate.exists():
                 raise ValidationError(f"Cleanup target does not exist: {target}")

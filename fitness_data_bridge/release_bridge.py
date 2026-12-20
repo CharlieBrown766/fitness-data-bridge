@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from .errors import ValidationError, WriteGateError
 from .io import canonical_sha256, load_json
 from .layout import WorkspaceLayout, resolve_workspace
+from .release_history import check_index, check_previous, previous_targets
 from .session_bridge import (
+    TERMINAL_STATES,
+    _workspace_file,
+    validate_numeric_set,
     load_action_capabilities,
     load_connector_registry,
     project_session,
@@ -109,7 +113,53 @@ def _set_load_values(target: dict[str, Any]) -> list[Any]:
     return [target.get("load")]
 
 
-def validate_release(release: Any, *, require_publishable: bool = True) -> dict[str, Any]:
+def _validate_session_evidence(session: dict, field: str) -> None:
+    schedule = session["schedule"]
+    if (
+        any(
+            not isinstance(session[k], str) or not session[k].strip()
+            for k in ("session_id", "phase_id", "block_id")
+        )
+        or type(session["sequence"]) is not int
+        or type(schedule["revision"]) is not int
+        or schedule["revision"] < 0
+        or not isinstance(schedule["history"], list)
+        or any(
+            not isinstance(e, dict) or not isinstance(e.get("kind"), str) or not e["kind"].strip()
+            for e in schedule["history"]
+        )
+    ):
+        raise ValidationError(f"{field} has malformed identity or schedule history")
+    execution = session["execution"]
+    if schedule["state"] in TERMINAL_STATES:
+        completed = schedule["state"] == "completed"
+        fields = {"completed_at", "actual"} if completed else {"decided_at", "reason"}
+        if not isinstance(execution, dict) or set(execution) != fields | {"evidence_refs"}:
+            raise ValidationError(f"{field} needs terminal evidence")
+        _nonempty_strings(execution["evidence_refs"], "execution.evidence_refs")
+        if not completed:
+            _nonempty_strings([execution["reason"]], "execution.reason")
+        try:
+            datetime.fromisoformat(execution["completed_at" if completed else "decided_at"])
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(f"{field} needs a valid execution timestamp") from exc
+    elif execution is not None:
+        raise ValidationError(f"{field} cannot have non-terminal execution evidence")
+    movements = session["prescription"].get("movements", [])
+    if not isinstance(movements, list) or (session["session_type"] == "strength" and not movements):
+        raise ValidationError(f"{field} has invalid movements")
+    for movement in movements:
+        if (
+            not isinstance(movement, dict)
+            or not isinstance(movement.get("sets"), list)
+            or not movement["sets"]
+        ):
+            raise ValidationError(f"{field} needs prescribed sets")
+        for target in movement["sets"]:
+            validate_numeric_set(target)
+
+
+def _validate_structure(release: Any, *, require_publishable: bool) -> dict[str, Any]:
     if not isinstance(release, dict) or set(release) != RELEASE_KEYS:
         raise ValidationError("Release must use the exact Fitness v5.1 top-level keys")
     if release["half_block_release_schema_version"] != "5.1" or release[
@@ -119,8 +169,25 @@ def validate_release(release: Any, *, require_publishable: bool = True) -> dict[
     release_id = release.get("release_id")
     if release_id not in HALVES or release.get("cycle_positions") != HALVES[release_id]:
         raise ValidationError("Release identity and Cycle positions disagree")
-    if not isinstance(release.get("revision"), int) or release["revision"] < 1:
+    if type(release["revision"]) is not int or release["revision"] < 1:
         raise ValidationError("Release revision must be positive")
+    basis = release["basis"]
+    if not isinstance(basis, dict) or set(basis) != {
+        "phase_path",
+        "block_path",
+        "previous_release_path",
+        "midpoint_review_path",
+    }:
+        raise ValidationError("Invalid release basis")
+    _nonempty_strings([basis["phase_path"], basis["block_path"]], "release.basis")
+    for required, key in (
+        (release["revision"] > 1, "previous_release_path"),
+        (release_id == "second_half", "midpoint_review_path"),
+    ):
+        if required:
+            _nonempty_strings([basis[key]], key)
+        elif basis[key] is not None:
+            raise ValidationError(f"Unexpected release basis {key}")
     if require_publishable and release.get("status") != "confirmed":
         raise WriteGateError("Only a confirmed half-Block release may be published")
     _nonempty_strings(release.get("evidence_refs"), "release.evidence_refs")
@@ -134,16 +201,17 @@ def validate_release(release: Any, *, require_publishable: bool = True) -> dict[
     for index, raw in enumerate(sessions):
         field = f"release.sessions[{index}]"
         session = validate_session(raw)
+        _validate_session_evidence(session, field)
         if session["phase_id"] != release["phase_id"] or session["block_id"] != release["block_id"]:
             raise ValidationError(f"{field} is outside the release Phase/Block")
         position = session["prescription"].get("cycle_position")
         if position not in HALVES[release_id]:
             raise ValidationError(f"{field} is outside the release half")
         state = session["schedule"]["state"]
-        if require_publishable and state not in {"scheduled", "completed"}:
-            raise WriteGateError(
-                f"{field} must be scheduled or an immutable completed session"
-            )
+        if state not in {"published", "scheduled"} | TERMINAL_STATES:
+            raise WriteGateError(f"{field} must be scheduled or immutable")
+        if require_publishable and state == "published" and release["revision"] == 1:
+            raise WriteGateError(f"{field} may only carry a publication from an earlier revision")
         try:
             dates.append(date.fromisoformat(str(session["schedule"]["scheduled_for"])))
         except ValueError as exc:
@@ -156,6 +224,8 @@ def validate_release(release: Any, *, require_publishable: bool = True) -> dict[
             slot = session["prescription"].get("slot")
             if slot not in SLOTS:
                 raise ValidationError(f"{field} has an invalid strength slot")
+            if slot in slots[position]:
+                raise ValidationError(f"{field} duplicates {position} {slot}")
             slots[position].add(slot)
             _validate_strength_loads(session, field)
     if sequences != sorted(sequences) or len(sequences) != len(set(sequences)):
@@ -167,7 +237,29 @@ def validate_release(release: Any, *, require_publishable: bool = True) -> dict[
     return release
 
 
-def load_release(
+def validate_release(
+    release: Any, *, require_publishable: bool = True, previous_release: dict | None = None
+) -> dict[str, Any]:
+    release = _validate_structure(release, require_publishable=require_publishable)
+    if (release["revision"] > 1) != (previous_release is not None):
+        raise ValidationError("Revised release requires its exact previous revision")
+    if previous_release is not None:
+        check_previous(_validate_structure(previous_release, require_publishable=False), release)
+    return release
+
+
+def _previous(layout: WorkspaceLayout, release: dict) -> dict | None:
+    if release["revision"] == 1:
+        return None
+    relative = release["basis"]["previous_release_path"]
+    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise ValidationError("previous_release_path must be workspace-relative")
+    previous = load_json(_workspace_file(layout.root, relative, field="previous_release_path"))
+    check_previous(_validate_structure(previous, require_publishable=False), release)
+    return previous
+
+
+def _read_release(
     workspace: str | Path | WorkspaceLayout | None,
     release_path: str | Path,
 ) -> tuple[WorkspaceLayout, dict[str, Any]]:
@@ -178,7 +270,17 @@ def load_release(
     source = source.expanduser().resolve()
     if not source.is_relative_to(layout.root.resolve()):
         raise ValidationError("Release path must stay inside the Fitness workspace")
-    return layout, validate_release(load_json(source))
+    return layout, load_json(source)
+
+
+def load_release(
+    workspace: str | Path | WorkspaceLayout | None,
+    release_path: str | Path,
+) -> tuple[WorkspaceLayout, dict[str, Any]]:
+    layout, release = _read_release(workspace, release_path)
+    _validate_structure(release, require_publishable=True)
+    _previous(layout, release)
+    return layout, release
 
 
 def project_release(
@@ -187,7 +289,10 @@ def project_release(
     layout: WorkspaceLayout,
     registry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    validate_release(release)
+    _validate_structure(release, require_publishable=True)
+    previous = _previous(layout, release)
+    check_index(layout, release, previous)
+    prior = previous_targets(layout, previous, release) if previous else {}
     registry = registry or load_connector_registry(layout)
     capabilities = load_action_capabilities(layout)
     scheduled_sessions = [
@@ -203,10 +308,11 @@ def project_release(
             layout=layout,
             registry=registry,
             capabilities=capabilities,
+            previous_event=prior.get(session["session_id"], {}).get("event"),
+            preserve_details=prior.get(session["session_id"], {}).get("unchanged", False),
         )
         for session in scheduled_sessions
     ]
-    dates = [event["date"] for item in projected for event in item["calendar_events"]]
     database_scope = [item for batch in projected for item in batch["database_delete_scope"]]
     database_identity_map = [
         item for batch in projected for item in batch["database_identity_map"]
@@ -218,8 +324,52 @@ def project_release(
         raise ValidationError("Release contains duplicate Xunji date/title identities")
     if len({(item["calendar"], item["date"], item["title"]) for item in calendar_scope}) != len(calendar_scope):
         raise ValidationError("Release contains duplicate Calendar identities")
+    previous_rows, previous_events = [], []
+    protected = {
+        (s["schedule"]["scheduled_for"], s["prescription"].get("title") or s["session_id"])
+        for s in release["sessions"]
+        if s["schedule"]["state"] != "scheduled"
+    }
+    old_by_id = {s["session_id"]: s for s in previous["sessions"]} if previous else {}
+    for session, batch in zip(scheduled_sessions, projected, strict=True):
+        sid = session["session_id"]
+        if sid not in prior:
+            # A prior local draft is not proof of an app write. Include its old
+            # identity in the collision check, without granting deletion rights.
+            if sid in old_by_id:
+                old = old_by_id[sid]
+                identity = {
+                    "date": old["schedule"]["scheduled_for"],
+                    "title": old["prescription"].get("title") or sid,
+                }
+                if batch["app_records"] and identity not in database_scope:
+                    database_scope.append(identity)
+                event = {"calendar": batch["calendar_events"][0]["calendar"], **identity}
+                if event not in calendar_scope:
+                    calendar_scope.append(event)
+            continue
+        target = prior[sid]
+        event = target["event"]
+        previous_events.append(event)
+        old_calendar = {k: event[k] for k in ("calendar", "date", "title")}
+        if old_calendar not in calendar_scope:
+            calendar_scope.append(old_calendar)
+        if bool(batch["app_records"]) != (target["row"] is not None):
+            raise WriteGateError(f"Reconcile changed Xunji coverage for {sid} before replacing")
+        if target["row"] is not None:
+            previous_rows.append(target["row"])
+            old_db = {k: target["row"][k] for k in ("date", "title")}
+            if old_db not in database_scope:
+                database_scope.append(old_db)
+    if any((i["date"], i["title"]) in protected for i in calendar_scope + database_scope):
+        raise WriteGateError("Replacement scope collides with a protected session")
+    if len({(e["calendar"], e["date"], e["title"]) for e in previous_events}) != len(previous_events):
+        raise WriteGateError("Ambiguous previous Calendar identities")
+    if len({r["id"] for r in previous_rows}) != len(previous_rows):
+        raise WriteGateError("Multiple sessions claim the same previous Xunji row")
+    dates = [event["date"] for event in calendar_scope]
     return {
-        "connector_contract_version": "2.0",
+        "connector_contract_version": "2.1" if previous else "2.0",
         "source": {
             "phase_id": release["phase_id"],
             "block_id": release["block_id"],
@@ -227,9 +377,10 @@ def project_release(
             "revision": release["revision"],
             "release_sha256": canonical_sha256(release),
             "session_ids": [item["session_id"] for item in release["sessions"]],
-            "projected_session_ids": [
-                item["session_id"] for item in scheduled_sessions
-            ],
+            "previous_receipt_sha256": {sid: item["receipt_sha256"] for sid, item in prior.items()},
+            "previous_release_sha256": canonical_sha256(previous) if previous else None,
+            "prescription_hashes": {s["session_id"]: s["prescription_sha256"] for s in scheduled_sessions},
+            "projected_session_ids": [item["session_id"] for item in scheduled_sessions],
             "immutable_completed_session_ids": [
                 item["session_id"]
                 for item in release["sessions"]
@@ -237,6 +388,8 @@ def project_release(
             ],
         },
         "replacement_window": {"start": min(dates), "end": max(dates)},
+        "database_previous_rows": previous_rows,
+        "calendar_previous_events": previous_events,
         "database_delete_scope": database_scope,
         "database_readback_scope": list(database_scope),
         "database_identity_map": database_identity_map,
@@ -250,5 +403,5 @@ def project_release_path(
     workspace: str | Path | WorkspaceLayout | None,
     release_path: str | Path,
 ) -> tuple[WorkspaceLayout, dict[str, Any], dict[str, Any]]:
-    layout, release = load_release(workspace, release_path)
+    layout, release = _read_release(workspace, release_path)
     return layout, release, project_release(release, layout=layout)

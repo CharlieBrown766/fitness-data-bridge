@@ -1,5 +1,5 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-10-18 13:37
+> Modified time: 2026-12-20 00:33
 
 # Fitness Data Bridge
 
@@ -33,6 +33,12 @@ python scripts/fitness_data_bridge_release.py --workspace <Fitness-workspace> --
 
 Supplying `--write` is not enough by itself. Live publication also requires the target Mac and an exact, unexpired one-time authorization file described in [operations.md](skills/fitness-data-bridge/references/operations.md).
 
+For date changes, preview the entire new revision. The connector verifies
+prior receipts, checks old and new identities and preserves per-session
+Calendar details. Revised batches and recovery bind the exact projection
+with schema `2.1`. Use [interrupted publication recovery](skills/fitness-data-bridge/references/operations.md#recover-an-interrupted-publication)
+to resume a verified write without a second database transaction.
+
 Refresh Apple Health facts from the workspace-owned exports:
 
 ```powershell
@@ -46,6 +52,13 @@ history as 48-hour windows arrive every 12 hours. The latest export day is
 treated as partial unless `--keep-current-day` is supplied. If no merged JSON
 exists, the adapter falls back to the newest legacy `HealthAll_*.zip` under
 `raw/`.
+
+## Local regression tests
+
+Run `python3 -m unittest discover -s tests` from the development root.
+Set `FITNESS_PLANNER_SOURCE` to the adjacent Planner source directory in a
+test environment with its dependencies to include the cross-component
+scenario. Tests use disposable workspaces, SQLite fixtures and app doubles.
 
 ## Source package validation
 

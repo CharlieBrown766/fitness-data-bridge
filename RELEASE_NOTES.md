@@ -1,7 +1,13 @@
 > Created time: 2026-08-16 09:48
-> Modified time: 2026-11-12 18:15
+> Modified time: 2026-12-20 17:14
 
-# Fitness Data Bridge 1.0.14
+# Fitness Data Bridge 1.0.15
+
+- Reconciles prior release identities and limits replacements to the authorized unfinished sessions.
+- Verifies the Xunji transaction and Calendar projection together, including retained schedules, reminder times and exact readback.
+- Strengthens preflight, backup identity checks and recovery for revised half-Block publications.
+
+## Previous 1.0.14 release
 
 - Publishes standalone home core workouts alongside strength sessions in the same Xunji batch.
 - Includes core movements, set counts, duration and paired sides in exact database readback.

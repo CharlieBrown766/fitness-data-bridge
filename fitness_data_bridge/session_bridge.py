@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date
+import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -235,17 +237,34 @@ def calendar_training_summary(prescription: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def validate_numeric_set(value: Any) -> None:
+    if not isinstance(value, dict):
+        raise ValidationError("Movement set must be an object")
+    reps = value.get("reps")
+    if isinstance(reps, bool) or not isinstance(reps, int) or reps < 0:
+        raise ValidationError("Movement reps or seconds must be a non-negative integer")
+    sides = value.get("side_loads")
+    if sides is not None and (not isinstance(sides, dict) or set(sides) != {"left", "right"}):
+        raise ValidationError("side_loads must contain left and right")
+    for load in [value.get("load"), *(sides or {}).values()]:
+        if load is not None and (
+            isinstance(load, bool)
+            or not isinstance(load, (int, float))
+            or load < 0
+            or load > sys.float_info.max
+            or not math.isfinite(load)
+        ):
+            raise ValidationError("Movement load must be a finite non-negative number")
+
+
 def _target_set(
     value: Any,
     *,
     movement_section: str,
     paired_left_right: bool = False,
 ) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValidationError("Movement set must be an object")
-    reps = value.get("reps")
-    if reps is None:
-        raise ValidationError("Movement set is missing reps")
+    validate_numeric_set(value)
+    reps = value["reps"]
     load = value.get("load")
     side_loads = value.get("side_loads")
     if paired_left_right:
@@ -406,6 +425,8 @@ def project_session(
     layout: WorkspaceLayout,
     registry: dict[str, Any] | None = None,
     capabilities: dict[str, dict[str, Any]] | None = None,
+    previous_event: dict[str, Any] | None = None,
+    preserve_details: bool = False,
 ) -> dict[str, Any]:
     validate_session(session)
     if session["schedule"]["state"] != "scheduled":
@@ -454,7 +475,17 @@ def project_session(
         "duration_minutes": duration,
         "notes": calendar_notes,
     }
-    if "reminder_times" in defaults:
+    if previous_event is not None:
+        calendar = event["calendar"] = previous_event["calendar"]
+        event["start_time"] = previous_event["start_time"]
+        if preserve_details:
+            event["duration_minutes"] = previous_event["duration_minutes"]
+            if event["notes"].split() != previous_event["notes"].split():
+                event["notes"] = previous_event["notes"]
+        for key in ("reminder_times", "reminder_minutes_before"):
+            if key in previous_event:
+                event[key] = previous_event[key]
+    elif "reminder_times" in defaults:
         reminder_times = defaults["reminder_times"]
         event["reminder_times"] = list(reminder_times) if isinstance(reminder_times, list) else reminder_times
     else:

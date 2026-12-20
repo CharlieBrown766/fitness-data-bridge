@@ -15,29 +15,38 @@ from .errors import ValidationError, WriteGateError
 EVENTKIT_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "calendar_eventkit.swift"
 
 
-def eventkit_plan(artifact: dict[str, Any]) -> dict[str, Any]:
+def _event(event: dict[str, Any]) -> dict[str, Any]:
     return {
-        "calendar_events": [
-            {
-                "calendar": event["calendar"],
-                "date": event["date"],
-                "start_time": event["start_time"],
-                "duration_minutes": int(event["duration_minutes"]),
-                "title": event["title"],
-                "reminder_at": reminder_at_values(event),
-                "notes": str(event.get("notes", "")),
-            }
-            for event in artifact["calendar_events"]
-        ],
-        "calendar_delete_scope": [
-            {
-                "calendar": item["calendar"],
-                "date": item["date"],
-                "title": item["title"],
-            }
-            for item in artifact.get("calendar_delete_scope", [])
-        ],
+        "calendar": event["calendar"],
+        "date": event["date"],
+        "start_time": event["start_time"],
+        "duration_minutes": int(event["duration_minutes"]),
+        "title": event["title"],
+        "reminder_at": reminder_at_values(event),
+        "notes": str(event.get("notes", "")),
     }
+
+
+def eventkit_plan(artifact: dict[str, Any]) -> dict[str, Any]:
+    keys = ("calendar", "date", "title")
+    events = [_event(e) for e in artifact["calendar_events"]]
+    scope = [{k: item[k] for k in keys} for item in artifact.get("calendar_delete_scope", [])]
+    targets = [{k: e[k] for k in keys} for e in events]
+    plan = {
+        "calendar_events": events,
+        "calendar_delete_scope": scope,
+        "calendar_absent_scope": [item for item in scope if item not in targets],
+    }
+    if "calendar_previous_events" in artifact:
+        plan["calendar_previous_events"] = [_event(e) for e in artifact["calendar_previous_events"]]
+    return plan
+
+
+def preflight_calendar(artifact: dict[str, Any]) -> dict[str, Any]:
+    result = run_eventkit(artifact, "preflight")
+    if result.get("status") != "Calendar ready":
+        raise WriteGateError("Calendar replacement preflight failed")
+    return result
 
 
 def run_eventkit(
@@ -48,7 +57,7 @@ def run_eventkit(
         raise WriteGateError("EventKit operations require macOS")
     if not EVENTKIT_SCRIPT.is_file():
         raise ValidationError(f"Bundled EventKit helper is missing: {EVENTKIT_SCRIPT}")
-    if mode not in {"status", "request-access", "inspect", "repair", "replace"}:
+    if mode not in {"status", "request-access", "inspect", "repair", "replace", "preflight"}:
         raise ValidationError(f"Unsupported EventKit mode: {mode}")
     input_text = ""
     if mode not in {"status", "request-access"}:

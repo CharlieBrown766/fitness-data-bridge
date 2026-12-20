@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable
 
 from .errors import ValidationError, WriteGateError
+from .io import canonical_sha256
 
 
 REQUIRED_COLUMNS = {
@@ -43,18 +44,88 @@ def movement_payload(movements: list[dict[str, Any]]) -> str:
 
 
 def _int_like(value: Any) -> int | None:
-    if value is None:
-        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    return None
+
+
+def execution_state(row: sqlite3.Row) -> str:
+    """Only the connector's explicit empty-plan markers are replaceable."""
+    start = _int_like(row["start"])
+    end = _int_like(row["end"])
+    if start is not None and start > 0:
+        return "completed" if end is not None and end > 0 else "in_progress"
+    if (start, end) != (-1, -1):
+        return "unknown"
     try:
-        return int(value)
+        note = json.loads(row["note"] or "{}")
+        if not isinstance(note, dict) or note.get("text") or note.get("calorie"):
+            return "unknown"
+        movements = json.loads(row["movement"])
     except (TypeError, ValueError):
-        return None
+        return "unknown"
+    if not isinstance(movements, list) or not movements:
+        return "unknown"
+    for movement in movements:
+        sets = movement.get("sets") if isinstance(movement, dict) else None
+        if not isinstance(sets, list) or not sets:
+            return "unknown"
+        for item in sets:
+            if not isinstance(item, dict) or item.get("done") is not False:
+                return "in_progress" if isinstance(item, dict) and item.get("done") else "unknown"
+    return "unstarted"
 
 
 def is_completed_row(row: sqlite3.Row) -> bool:
-    start = _int_like(row["start"])
-    end = _int_like(row["end"])
-    return bool(start and end and start > 0 and end > 0)
+    return (_int_like(row["start"]) or 0) > 0 and (_int_like(row["end"]) or 0) > 0
+
+
+def _record_digest(row: sqlite3.Row) -> str:
+    return canonical_sha256([row["movement"], row["note"]])
+
+
+def _replacement_check(rows: list[sqlite3.Row], artifact: dict[str, Any]) -> dict[str, Any]:
+    # The same check runs under BEGIN IMMEDIATE. A dry-run never grants permission.
+    expected = artifact.get("database_previous_rows")
+    authorized = None if expected is None else {(item["date"], item["title"]): item for item in expected}
+    seen = Counter((row["datestr"], row["title"]) for row in rows)
+    allowed, blocked, completed = [], [], []
+    for row in rows:
+        key = (row["datestr"], row["title"])
+        item = {"id": row["id"], "date": key[0], "title": key[1]}
+        state = execution_state(row)
+        if state == "completed":
+            completed.append(item)
+        if state != "unstarted":
+            reason = state
+        elif seen[key] != 1:
+            reason = "ambiguous_identity"
+        elif authorized is not None and (key not in authorized or authorized[key]["id"] != row["id"]):
+            reason = "unexpected_identity"
+        elif (
+            authorized is not None
+            and "record_sha256" in authorized[key]
+            and authorized[key]["record_sha256"] != _record_digest(row)
+        ):
+            reason = "record_edited"
+        elif row["sync_type"] != "done":
+            reason = "not_synced"
+        else:
+            allowed.append(item)
+            continue
+        blocked.append({**item, "reason": reason})
+    if authorized is not None:
+        for key, source in authorized.items():
+            if key not in seen:
+                blocked.append(
+                    {"date": key[0], "title": key[1], "id": source["id"], "reason": "missing_previous_row"}
+                )
+    return {"replaceable_rows": allowed, "blocked_rows": blocked, "completed_rows": completed}
 
 
 class SQLitePlanExecutor:
@@ -71,7 +142,7 @@ class SQLitePlanExecutor:
         if not self.database.is_file():
             raise ValidationError(f"Xunji.db not found: {self.database}")
         if read_only:
-            uri = f"file:{self.database.resolve()}?mode=ro"
+            uri = self.database.resolve().as_uri() + "?mode=ro"
             connection = sqlite3.connect(uri, uri=True)
         else:
             connection = sqlite3.connect(self.database)
@@ -121,7 +192,7 @@ class SQLitePlanExecutor:
         return connection.execute(
             f"""
             select id, datestr, title, start, end, sync_type, delflag,
-                   version, movement
+                   version, movement, note
               from localtrains
              where coalesce(delflag, 0) = 0
                and ({clauses})
@@ -147,7 +218,7 @@ class SQLitePlanExecutor:
         return connection.execute(
             """
             select id, datestr, title, start, end, sync_type, delflag,
-                   version, movement
+                   version, movement, note
               from localtrains
              where datestr >= ? and datestr <= ?
                and coalesce(delflag, 0) = 0
@@ -180,7 +251,7 @@ class SQLitePlanExecutor:
             for row in targeted
         )
         targeted_ids = {int(row["id"]) for row in targeted}
-        matches = actual == expected
+        matches = actual == expected and all(execution_state(row) == "unstarted" for row in targeted)
         return {
             "status": "DB read back" if matches else "DB readback mismatch",
             "active_rows": len(targeted),
@@ -197,11 +268,12 @@ class SQLitePlanExecutor:
                     "title": row["title"],
                     "sync_type": row["sync_type"],
                     "delflag": row["delflag"],
+                    "record_sha256": _record_digest(row),
                     "movement_rest_settings": [
                         {"action_key": movement.get("key"),
                          **{field: movement[field] for field in ("restTime", "warn_restTime")
                             if field in movement}}
-                        for movement in json.loads(row["movement"])
+                        for movement in (json.loads(row["movement"]) if matches else [])
                         if any(field in movement for field in ("restTime", "warn_restTime"))
                     ],
                 }
@@ -214,22 +286,14 @@ class SQLitePlanExecutor:
             with connection:
                 rows = self.replacement_rows(connection, artifact)
                 window_rows = self.window_active_rows(connection, artifact)
-        completed = [row for row in rows if is_completed_row(row)]
-        replaceable = [row for row in rows if not is_completed_row(row)]
+        check = _replacement_check(rows, artifact)
         targeted_ids = {int(row["id"]) for row in rows}
         return {
-            "status": "dry-run passed" if not completed else "dry-run blocked",
+            "status": "dry-run passed" if not check["blocked_rows"] else "dry-run blocked",
             "database": str(self.database),
             "replacement_window": artifact["replacement_window"],
             "delete_scope": artifact["database_delete_scope"],
-            "replaceable_rows": [
-                {"id": row["id"], "date": row["datestr"], "title": row["title"]}
-                for row in replaceable
-            ],
-            "completed_rows": [
-                {"id": row["id"], "date": row["datestr"], "title": row["title"]}
-                for row in completed
-            ],
+            **check,
             "out_of_scope_active_rows": sum(
                 int(row["id"]) not in targeted_ids for row in window_rows
             ),
@@ -241,18 +305,12 @@ class SQLitePlanExecutor:
         try:
             connection.execute("begin immediate")
             rows = self.replacement_rows(connection, artifact)
-            completed = [row for row in rows if is_completed_row(row)]
-            if completed:
-                detail = ", ".join(
-                    f"{row['datestr']}:{row['id']}:{row['title']}"
-                    for row in completed
-                )
-                raise WriteGateError(
-                    f"Completed rows in database delete scope: {detail}"
-                )
+            blocked = _replacement_check(rows, artifact)["blocked_rows"]
+            if blocked:
+                raise WriteGateError(f"Unsafe Xunji replacement: {blocked}")
             old_ids = [int(row["id"]) for row in rows]
             if old_ids:
-                connection.executemany(
+                updated = connection.executemany(
                     """
                     update localtrains
                        set delflag = 1,
@@ -262,6 +320,8 @@ class SQLitePlanExecutor:
                     """,
                     [(row_id,) for row_id in old_ids],
                 )
+                if updated.rowcount != len(old_ids):
+                    raise WriteGateError("Unexpected Xunji replacement count")
             base_id = self.id_factory()
             inserted_ids: list[int] = []
             for offset, record in enumerate(artifact["app_records"], start=1):
@@ -297,7 +357,7 @@ class SQLitePlanExecutor:
             "status": "DB written",
             "soft_deleted_ids": old_ids,
             "inserted_ids": inserted_ids,
-            "readback": self.readback(artifact),
+            "readback": readback,
         }
 
     def readback(self, artifact: dict[str, Any]) -> dict[str, Any]:
@@ -312,11 +372,22 @@ class SQLitePlanExecutor:
         with closing(self.connect(read_only=True)) as connection:
             with connection:
                 rows = connection.execute(
-                    f"select id, sync_type from localtrains where id in ({placeholders})",
+                    f"select id, sync_type, delflag from localtrains where id in ({placeholders})",
                     row_ids,
                 ).fetchall()
-        pending = [int(row["id"]) for row in rows if row["sync_type"] != "done"]
+        returned = Counter(int(row["id"]) for row in rows)
+        missing = sorted(set(row_ids) - returned.keys())
+        pending = sorted(
+            set(missing)
+            | {
+                int(row["id"])
+                for row in rows
+                if row["sync_type"] != "done" or returned[int(row["id"])] != 1
+            }
+        )
         return {
             "status": "sync_type done" if not pending else "App sync pending",
             "pending_ids": pending,
+            "missing_ids": missing,
+            "deleted_ids": sorted(int(row["id"]) for row in rows if row["delflag"] == 1),
         }

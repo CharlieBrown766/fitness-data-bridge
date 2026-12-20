@@ -19,6 +19,7 @@ def main() -> int:
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--release", type=Path, required=True)
     parser.add_argument("--database", type=Path)
+    parser.add_argument("--resume-receipt", type=Path, help="Resume after a verified database commit")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--authorization", type=Path)
     parser.add_argument("--sync-timeout-seconds", type=int, default=180)
@@ -32,6 +33,7 @@ def main() -> int:
                 release_path=args.release,
                 authorization_path=args.authorization,
                 database=args.database,
+                resume_receipt=args.resume_receipt,
                 sync_timeout_seconds=args.sync_timeout_seconds,
             )
         else:
@@ -39,6 +41,7 @@ def main() -> int:
                 args.workspace,
                 release_path=args.release,
                 database=args.database,
+                resume_receipt=args.resume_receipt,
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

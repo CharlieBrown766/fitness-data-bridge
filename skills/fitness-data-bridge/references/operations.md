@@ -1,5 +1,5 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-11-12 18:03
+> Modified time: 2026-12-20 00:43
 
 # Operations
 
@@ -9,15 +9,65 @@ Run `scripts/fitness_data_bridge_release.py --workspace <Fitness> --release <wor
 
 ## Publish half-Block release
 
-Live publication requires `--write --authorization <file>` on the target Mac. The schema-2.0 authorization binds `phase_id`, `block_id`, `release_id`, `revision`, `release_sha256`, the ordered `session_ids`, the exact `replacement_window`, `confirmed: true`, `one_time: true`, and a timezone-aware `expires_at`.
+Live publication requires `--write --authorization <file>` on the target Mac. An initial publication uses schema `2.0` and operation `publish_half_block_release`. Every publication binds `phase_id`, `block_id`, `release_id`, `revision`, `release_sha256`, the ordered `session_ids`, the exact `replacement_window`, `confirmed: true`, `one_time: true`, and a timezone-aware `expires_at`.
 
-All strength and home-core sessions are written in one Xunji transaction, SynFit is launched once, and all release events are written to Calendar in one batch. Database and Calendar are read back as one release before one receipt is finalized. Do not invoke the legacy session route repeatedly.
+Write scheduled strength and home-core sessions in one Xunji transaction
+and launch SynFit once when the batch contains database records. Write all
+scheduled Calendar events in one batch. Verify every applicable target before
+finalizing one receipt. Keep the current index aligned with the revision before
+publishing. Planner and Bridge share a local advisory lock. Coordinate writes
+on one device at a time for a cloud-synced workspace.
 
 Calendar defaults may specify `reminder_times` as unique same-day `HH:MM`
 values that precede the event start. The connector writes these as exact alarm
 timestamps and verifies them during unified readback. The legacy scalar
 `reminder_minutes_before` remains supported and is interpreted directly in
 minutes.
+
+## Revised releases
+
+Use the complete confirmed artifact prepared by Planner. The previous release
+and state-selected index must agree on identities and terminal evidence.
+Unchanged published sessions remain in the ordered batch identity. Only the
+scheduled subset is written. Match the most recent successful receipt per
+session and preserve the previous event time, duration, notes and alarms when
+only the date changes. Include the old and new identities in the replacement
+window and verify that superseded records are absent.
+
+Use the exact `authorization_schema_version` and `operation` advertised by
+the preview. Revisions require schema `2.1`, operation
+`publish_half_block_release` and the preview's `projection_sha256` in
+addition to the initial publication fields. The preview's `projection.source`
+contains the ordered `session_ids` and `release_sha256`. A database status of
+`projection only` still requires target-device verification. Stop on missing,
+ambiguous, in-progress, edited or unsynchronized rows. Review Calendar conflicts
+before replacing events. The live route repeats Calendar preflight and
+checks database identities in the transaction.
+
+## Recover an interrupted publication
+
+Retain all original receipts and backup snapshots. Reconcile the exact
+revision first. When the database commit is recorded, pass the original
+partial receipt to the same release command. The same route can inspect a
+Calendar-only batch after an uncertain commit.
+
+```sh
+python3 scripts/fitness_data_bridge_release.py --workspace "$FITNESS" --release "$RELEASE" --database "$DB" --resume-receipt "$PARTIAL"
+```
+
+The recovery preview checks the committed IDs, synchronization and backup
+evidence where applicable. A fresh one-time schema `2.1` authorization uses
+`resume_half_block_release`, the same release and projection fields, and the
+preview's `resume_receipt_sha256` (canonical JSON). Only on the authorized
+target Mac, repeat with `--write --authorization "$AUTH"`. Recovery never
+writes the database or relaunches SynFit. If Calendar already matches, verify
+it without another commit. Otherwise require the exact prior state before
+continuing. An uncertain database outcome, changed projection, missing backup
+or unresolved ID needs manual reconciliation. Do not retry as a new release.
+If the last backup was confirmed before the success receipt could be
+saved, verify both snapshots and the existing Calendar batch. This recovery
+can only finalize evidence. A Calendar mismatch stops it. Return the successful
+receipt path to Planner for lifecycle reconciliation.
 
 ## Repair half-Block Calendar notes and reminders
 

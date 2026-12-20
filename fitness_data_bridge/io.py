@@ -39,6 +39,8 @@ def atomic_write_json(path: str | Path, value: Any) -> None:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(value, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary_name, target)
     except Exception:
         try:
