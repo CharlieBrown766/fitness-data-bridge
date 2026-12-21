@@ -10,7 +10,7 @@ from .calendar_reminders import reminder_at_values
 from .errors import ValidationError, WriteGateError
 from .io import canonical_sha256, load_json
 from .layout import WorkspaceLayout
-from .session_bridge import TERMINAL_STATES, _state_scalar, _workspace_file, is_home_core
+from .session_bridge import TERMINAL_STATES, _state_scalar, _workspace_file
 
 
 def same_half(document: dict, release: dict) -> bool:
@@ -121,7 +121,7 @@ def check_index(
         raise WriteGateError("Release is missing sessions in the workspace index")
 
 
-def _calendar_settings(event: dict, *, home_core: bool = False) -> dict:
+def _calendar_settings(event: dict) -> dict:
     """Reconstruct wall-clock alarms from the verified local readback, including overnight."""
     try:
         settings = {
@@ -142,8 +142,6 @@ def _calendar_settings(event: dict, *, home_core: bool = False) -> dict:
             raise ValueError
         if all(value.startswith(event["date"] + " ") for value in alarms):
             settings["reminder_times"] = [value[-5:] for value in alarms]
-            if home_core and settings["start_time"] in settings["reminder_times"]:
-                settings["allow_start_reminder"] = True
         elif len(alarms) == 1:
             start = datetime.fromisoformat(event["date"] + " " + event["start_time"])
             minutes = (start - datetime.fromisoformat(alarms[0])).total_seconds() // 60
@@ -241,7 +239,7 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
                 continue  # legacy partial batch carried an earlier, unchanged published session
             if len(events) != 1 or cal.get("status") != "Calendar read back":
                 raise WriteGateError(f"Missing or ambiguous Calendar identity for {sid}")
-            event = _calendar_settings(events[0], home_core=is_home_core(old))
+            event = _calendar_settings(events[0])
             if (
                 receipt.get("prescription_hashes", {}).get(sid, old["prescription_sha256"])
                 != old["prescription_sha256"]

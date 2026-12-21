@@ -431,7 +431,7 @@ class DataBridgeTests(unittest.TestCase):
             release["sessions"].append(core)
             baseline = project_release(release, layout=layout)
             config = json.loads(layout.connector_registry_file.read_text(encoding="utf-8"))
-            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["21:15"]}
+            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["20:15"]}
             dump(layout.connector_registry_file, config)
             projected = project_release(release, layout=layout)
             self.assertEqual(baseline["app_records"], projected["app_records"])
@@ -439,9 +439,9 @@ class DataBridgeTests(unittest.TestCase):
             self.assertEqual(baseline["source"], projected["source"])
             event = projected["calendar_events"][-1]
             self.assertEqual("21:15", event["start_time"])
-            self.assertEqual([0], reminder_intervals(event))
+            self.assertEqual([-60], reminder_intervals(event))
             events = eventkit_plan(projected)["calendar_events"]
-            self.assertEqual(["2026-08-25 21:15"], events[-1]["reminder_at"])
+            self.assertEqual(["2026-08-25 20:15"], events[-1]["reminder_at"])
             for item in events:
                 item["default_alarm_suppressed"] = True
             with patch("fitness_data_bridge.calendar_writer.run_eventkit", return_value={"events": events}):
@@ -450,12 +450,12 @@ class DataBridgeTests(unittest.TestCase):
                 events[-1]["reminder_at"] = ["2026-08-25 17:00"]
                 self.assertEqual("Calendar mismatch", readback_calendar(projected)["status"])
 
-            previous = _calendar_settings(verified["events"][-1], home_core=True)
+            previous = _calendar_settings(verified["events"][-1])
             core["schedule"]["scheduled_for"] = "2026-08-26"
             config["defaults"].pop("home_core")
             dump(layout.connector_registry_file, config)
             moved = project_session(core, layout=layout, previous_event=previous, preserve_details=True)
-            self.assertEqual(["2026-08-26 21:15"], reminder_at_values(moved["calendar_events"][0]))
+            self.assertEqual(["2026-08-26 20:15"], reminder_at_values(moved["calendar_events"][0]))
 
     def test_home_core_times_are_scoped_and_validated(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -468,7 +468,7 @@ class DataBridgeTests(unittest.TestCase):
             movement = item["prescription"]["movements"][0]
             movement["section"] = "cooldown"
             item["prescription_sha256"] = canonical_sha256(item["prescription"])
-            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["21:15"]}
+            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["20:15"]}
             event = project_session(item, layout=layout, registry=config)["calendar_events"][0]
             self.assertEqual("20:00", event["start_time"])
             self.assertEqual(["09:00", "17:00"], event["reminder_times"])
@@ -479,7 +479,8 @@ class DataBridgeTests(unittest.TestCase):
                 {"start_time": "bad", "reminder_times": ["20:00"]},
                 {"start_time": "9:00", "reminder_times": ["08:00"]},
                 {"start_time": "21:15", "reminder_times": ["21:16"]},
-                {"start_time": "21:15", "reminder_times": ["21:15", "21:15"]},
+                {"start_time": "21:15", "reminder_times": ["21:15"]},
+                {"start_time": "21:15", "reminder_times": ["20:15", "20:15"]},
                 {"start_time": "21:15", "reminder_times": None},
             ):
                 config["defaults"]["home_core"] = bad

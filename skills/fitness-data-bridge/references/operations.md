@@ -1,5 +1,5 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-12-21 17:58
+> Modified time: 2026-12-21 18:03
 
 # Operations
 
@@ -26,7 +26,7 @@ minutes.
 
 For new home-core events, an optional `defaults.home_core` object in the
 workspace connector registry sets both `start_time` and `reminder_times`.
-The list replaces the shared reminders and may include the start time.
+The list replaces the shared reminders. Each alarm must precede the start.
 Only home recovery sessions with a core movement use this setting. Other
 sessions keep the shared defaults. Date-only revisions retain the start
 time and alarms from the last verified Calendar receipt.

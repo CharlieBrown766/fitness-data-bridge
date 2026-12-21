@@ -420,18 +420,6 @@ def _xunji_movements(
     return result
 
 
-def is_home_core(session: dict[str, Any]) -> bool:
-    prescription = session["prescription"]
-    return (
-        session["session_type"] == "recovery"
-        and prescription.get("context") == "home"
-        and any(
-            isinstance(movement, dict) and movement.get("section") == "core"
-            for movement in (prescription.get("movements") or [prescription])
-        )
-    )
-
-
 def project_session(
     session: dict[str, Any],
     *,
@@ -455,7 +443,14 @@ def project_session(
     app_records: list[dict[str, Any]] = []
     database_scope: list[dict[str, str]] = []
     prescription = session["prescription"]
-    home_core = is_home_core(session)
+    home_core = (
+        session["session_type"] == "recovery"
+        and prescription.get("context") == "home"
+        and any(
+            isinstance(movement, dict) and movement.get("section") == "core"
+            for movement in (prescription.get("movements") or [prescription])
+        )
+    )
     if session["session_type"] == "strength" or home_core:
         app_records = [
             {
@@ -488,7 +483,7 @@ def project_session(
             event["duration_minutes"] = previous_event["duration_minutes"]
             if event["notes"].split() != previous_event["notes"].split():
                 event["notes"] = previous_event["notes"]
-        for key in ("reminder_times", "reminder_minutes_before", "allow_start_reminder"):
+        for key in ("reminder_times", "reminder_minutes_before"):
             if key in previous_event:
                 event[key] = previous_event[key]
     elif home_core and "home_core" in defaults:
@@ -503,7 +498,6 @@ def project_session(
             raise ValidationError("defaults.home_core requires start_time and reminder_times")
         event["start_time"] = timing["start_time"]
         event["reminder_times"] = list(timing["reminder_times"])
-        event["allow_start_reminder"] = True
     elif "reminder_times" in defaults:
         reminder_times = defaults["reminder_times"]
         event["reminder_times"] = list(reminder_times) if isinstance(reminder_times, list) else reminder_times
