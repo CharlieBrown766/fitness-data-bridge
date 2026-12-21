@@ -36,6 +36,7 @@ from fitness_data_bridge.layout import WorkspaceLayout, resolve_workspace
 from fitness_data_bridge.publisher import dry_run_next
 from fitness_data_bridge.publisher import _release_authorization, dry_run_release, publish_release
 from fitness_data_bridge.release_bridge import project_release, validate_release
+from fitness_data_bridge.release_history import _calendar_settings
 from fitness_data_bridge.session_bridge import (
     _xunji_movements,
     load_action_capabilities,
@@ -415,6 +416,75 @@ class DataBridgeTests(unittest.TestCase):
         event.pop("reminder_minutes_before")
         with self.assertRaisesRegex(ValidationError, "must be before"):
             reminder_at_values(event)
+
+    def test_home_core_alarm_roundtrip_and_reschedule(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = WorkspaceFixture(Path(directory))
+            layout = resolve_workspace(fixture.root)
+            release = half_block_release()
+            core = session(7)
+            core["session_type"] = "recovery"
+            core["schedule"]["scheduled_for"] = "2026-08-25"
+            core["prescription"].update(title="Recovery", context="home", cycle_position="B1")
+            core["prescription"]["movements"][0]["section"] = "core"
+            core["prescription_sha256"] = canonical_sha256(core["prescription"])
+            release["sessions"].append(core)
+            baseline = project_release(release, layout=layout)
+            config = json.loads(layout.connector_registry_file.read_text(encoding="utf-8"))
+            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["21:15"]}
+            dump(layout.connector_registry_file, config)
+            projected = project_release(release, layout=layout)
+            self.assertEqual(baseline["app_records"], projected["app_records"])
+            self.assertEqual(baseline["calendar_events"][:-1], projected["calendar_events"][:-1])
+            self.assertEqual(baseline["source"], projected["source"])
+            event = projected["calendar_events"][-1]
+            self.assertEqual("21:15", event["start_time"])
+            self.assertEqual([0], reminder_intervals(event))
+            events = eventkit_plan(projected)["calendar_events"]
+            self.assertEqual(["2026-08-25 21:15"], events[-1]["reminder_at"])
+            for item in events:
+                item["default_alarm_suppressed"] = True
+            with patch("fitness_data_bridge.calendar_writer.run_eventkit", return_value={"events": events}):
+                verified = readback_calendar(projected)
+                self.assertEqual("Calendar read back", verified["status"])
+                events[-1]["reminder_at"] = ["2026-08-25 17:00"]
+                self.assertEqual("Calendar mismatch", readback_calendar(projected)["status"])
+
+            previous = _calendar_settings(verified["events"][-1], home_core=True)
+            core["schedule"]["scheduled_for"] = "2026-08-26"
+            config["defaults"].pop("home_core")
+            dump(layout.connector_registry_file, config)
+            moved = project_session(core, layout=layout, previous_event=previous, preserve_details=True)
+            self.assertEqual(["2026-08-26 21:15"], reminder_at_values(moved["calendar_events"][0]))
+
+    def test_home_core_times_are_scoped_and_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = WorkspaceFixture(Path(directory))
+            layout = resolve_workspace(fixture.root)
+            config = json.loads(layout.connector_registry_file.read_text(encoding="utf-8"))
+            item = session()
+            item["session_type"] = "recovery"
+            item["prescription"]["context"] = "home"
+            movement = item["prescription"]["movements"][0]
+            movement["section"] = "cooldown"
+            item["prescription_sha256"] = canonical_sha256(item["prescription"])
+            config["defaults"]["home_core"] = {"start_time": "21:15", "reminder_times": ["21:15"]}
+            event = project_session(item, layout=layout, registry=config)["calendar_events"][0]
+            self.assertEqual("20:00", event["start_time"])
+            self.assertEqual(["09:00", "17:00"], event["reminder_times"])
+            movement["section"] = "core"
+            item["prescription_sha256"] = canonical_sha256(item["prescription"])
+            for bad in (
+                None, {}, {"start_time": "21:15"},
+                {"start_time": "bad", "reminder_times": ["20:00"]},
+                {"start_time": "9:00", "reminder_times": ["08:00"]},
+                {"start_time": "21:15", "reminder_times": ["21:16"]},
+                {"start_time": "21:15", "reminder_times": ["21:15", "21:15"]},
+                {"start_time": "21:15", "reminder_times": None},
+            ):
+                config["defaults"]["home_core"] = bad
+                with self.subTest(config=bad), self.assertRaises(ValidationError):
+                    project_session(item, layout=layout, registry=config)
 
     def test_calendar_reminder_repair_is_scoped_and_verified(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

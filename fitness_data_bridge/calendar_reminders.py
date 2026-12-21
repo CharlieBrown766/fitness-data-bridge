@@ -44,7 +44,7 @@ def reminder_datetimes(event: dict[str, Any]) -> list[datetime]:
                     f"Invalid Calendar reminder time {value!r}; expected HH:MM"
                 ) from exc
             reminder = datetime.combine(start.date(), clock)
-            if reminder >= start:
+            if reminder > start or (reminder == start and event.get("allow_start_reminder") is not True):
                 raise ValidationError(
                     f"Calendar reminder {value} must be before event start {event['start_time']}"
                 )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -419,6 +420,18 @@ def _xunji_movements(
     return result
 
 
+def is_home_core(session: dict[str, Any]) -> bool:
+    prescription = session["prescription"]
+    return (
+        session["session_type"] == "recovery"
+        and prescription.get("context") == "home"
+        and any(
+            isinstance(movement, dict) and movement.get("section") == "core"
+            for movement in (prescription.get("movements") or [prescription])
+        )
+    )
+
+
 def project_session(
     session: dict[str, Any],
     *,
@@ -442,14 +455,7 @@ def project_session(
     app_records: list[dict[str, Any]] = []
     database_scope: list[dict[str, str]] = []
     prescription = session["prescription"]
-    home_core = (
-        session["session_type"] == "recovery"
-        and prescription.get("context") == "home"
-        and any(
-            isinstance(movement, dict) and movement.get("section") == "core"
-            for movement in (prescription.get("movements") or [prescription])
-        )
-    )
+    home_core = is_home_core(session)
     if session["session_type"] == "strength" or home_core:
         app_records = [
             {
@@ -482,9 +488,22 @@ def project_session(
             event["duration_minutes"] = previous_event["duration_minutes"]
             if event["notes"].split() != previous_event["notes"].split():
                 event["notes"] = previous_event["notes"]
-        for key in ("reminder_times", "reminder_minutes_before"):
+        for key in ("reminder_times", "reminder_minutes_before", "allow_start_reminder"):
             if key in previous_event:
                 event[key] = previous_event[key]
+    elif home_core and "home_core" in defaults:
+        timing = defaults["home_core"]
+        if (
+            not isinstance(timing, dict)
+            or set(timing) != {"start_time", "reminder_times"}
+            or not isinstance(timing["start_time"], str)
+            or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", timing["start_time"])
+            or not isinstance(timing["reminder_times"], list)
+        ):
+            raise ValidationError("defaults.home_core requires start_time and reminder_times")
+        event["start_time"] = timing["start_time"]
+        event["reminder_times"] = list(timing["reminder_times"])
+        event["allow_start_reminder"] = True
     elif "reminder_times" in defaults:
         reminder_times = defaults["reminder_times"]
         event["reminder_times"] = list(reminder_times) if isinstance(reminder_times, list) else reminder_times

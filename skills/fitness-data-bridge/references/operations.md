@@ -1,5 +1,5 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-12-20 00:43
+> Modified time: 2026-12-21 17:58
 
 # Operations
 
@@ -23,6 +23,13 @@ values that precede the event start. The connector writes these as exact alarm
 timestamps and verifies them during unified readback. The legacy scalar
 `reminder_minutes_before` remains supported and is interpreted directly in
 minutes.
+
+For new home-core events, an optional `defaults.home_core` object in the
+workspace connector registry sets both `start_time` and `reminder_times`.
+The list replaces the shared reminders and may include the start time.
+Only home recovery sessions with a core movement use this setting. Other
+sessions keep the shared defaults. Date-only revisions retain the start
+time and alarms from the last verified Calendar receipt.
 
 ## Revised releases
 
