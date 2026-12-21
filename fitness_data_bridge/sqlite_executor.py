@@ -89,9 +89,16 @@ def _record_digest(row: sqlite3.Row) -> str:
     return canonical_sha256([row["movement"], row["note"]])
 
 
+def planned_record_digest(record: dict[str, Any]) -> str:
+    """Fingerprint the exact bytes the legacy writer stored for a plan."""
+    return canonical_sha256([movement_payload(record["movements"]), note_payload(record.get("note", ""))])
+
+
 def _replacement_check(rows: list[sqlite3.Row], artifact: dict[str, Any]) -> dict[str, Any]:
     # The same check runs under BEGIN IMMEDIATE. A dry-run never grants permission.
     expected = artifact.get("database_previous_rows")
+    if expected is None and artifact.get("connector_contract_version") in ("2.0", "2.1"):
+        expected = []  # Missing batch evidence must never grant legacy single-session rights.
     authorized = None if expected is None else {(item["date"], item["title"]): item for item in expected}
     seen = Counter((row["datestr"], row["title"]) for row in rows)
     allowed, blocked, completed = [], [], []
@@ -107,11 +114,7 @@ def _replacement_check(rows: list[sqlite3.Row], artifact: dict[str, Any]) -> dic
             reason = "ambiguous_identity"
         elif authorized is not None and (key not in authorized or authorized[key]["id"] != row["id"]):
             reason = "unexpected_identity"
-        elif (
-            authorized is not None
-            and "record_sha256" in authorized[key]
-            and authorized[key]["record_sha256"] != _record_digest(row)
-        ):
+        elif authorized is not None and authorized[key].get("record_sha256") != _record_digest(row):
             reason = "record_edited"
         elif row["sync_type"] != "done":
             reason = "not_synced"

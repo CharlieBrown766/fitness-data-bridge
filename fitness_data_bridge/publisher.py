@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 from .backup import BackupManager, discover_xunji_database
-from .calendar_eventkit import preflight_calendar
+from .calendar_eventkit import eventkit_plan, preflight_calendar
 from .calendar_writer import dry_run_calendar, readback_calendar, write_calendar
 from .errors import ValidationError, WriteGateError
 from .io import atomic_write_json, canonical_sha256, load_json, sha256_file
@@ -456,6 +456,12 @@ def publish_release(
             "authorization_content_sha256": canonical_sha256(auth),
             "database_identity_map": projection["database_identity_map"],
             "database_session_ids": [m["session_id"] for m in projection["database_identity_map"]],
+            "calendar_targets": {
+                sid: {k: event[k] for k in ("calendar", "start_time", "duration_minutes", "reminder_at")}
+                for sid, event in zip(
+                    source["projected_session_ids"], eventkit_plan(projection)["calendar_events"], strict=True
+                )
+            },
             "calendar_notes": {
                 sid: event["notes"]
                 for sid, event in zip(

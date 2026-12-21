@@ -420,6 +420,18 @@ def _xunji_movements(
     return result
 
 
+def is_home_core(session: dict) -> bool:
+    prescription = session["prescription"]
+    return (
+        session["session_type"] == "recovery"
+        and prescription.get("context") == "home"
+        and any(
+            isinstance(movement, dict) and movement.get("section") == "core"
+            for movement in (prescription.get("movements") or [prescription])
+        )
+    )
+
+
 def project_session(
     session: dict[str, Any],
     *,
@@ -443,14 +455,7 @@ def project_session(
     app_records: list[dict[str, Any]] = []
     database_scope: list[dict[str, str]] = []
     prescription = session["prescription"]
-    home_core = (
-        session["session_type"] == "recovery"
-        and prescription.get("context") == "home"
-        and any(
-            isinstance(movement, dict) and movement.get("section") == "core"
-            for movement in (prescription.get("movements") or [prescription])
-        )
-    )
+    home_core = is_home_core(session)
     if session["session_type"] == "strength" or home_core:
         app_records = [
             {

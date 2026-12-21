@@ -1,6 +1,8 @@
 """Read-only Xunji execution evidence. Calendar reminders never decide identity."""
 from __future__ import annotations
 
+import re
+
 
 SOURCE_POLICY = {
     "current_arrangements": "xunji_active_records",
@@ -81,7 +83,12 @@ def reconcile(sessions, records, receipts=(), confirmed_links=()):
     result = []
     claimed = {}
     for session in sessions:
-        if session["schedule"]["state"] in {"completed", "skipped", "cancelled"}:
+        state = session["schedule"]["state"]
+        if state in {"skipped", "cancelled"}:
+            continue
+        completed = state == "completed"
+        actual = (session.get("execution") or {}).get("actual", {}) if completed else {}
+        if not isinstance(actual, dict):
             continue
         sid = session["session_id"]
         original_ids = links.get(sid, set())
@@ -94,12 +101,26 @@ def reconcile(sessions, records, receipts=(), confirmed_links=()):
         for r in active:
             same_id = str(r["id"]) in original_ids
             confirmed = str(r["id"]) in confirmed_ids
-            same_title = r.get("title") == session["prescription"]["title"]
+            same_title = r.get("title") == (session["prescription"].get("title") or sid)
+            execution_match = False
+            if completed:
+                digest = r.get("source_content_sha256")
+                # Historical feedback is read-only. Neither a title nor a similar
+                # movement list can identify an already completed session.
+                if (r.get("is_completed") is not True or r.get("sync_type") != "done"
+                        or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                        or str(actual.get("xunji_record_id", r["id"])) != str(r["id"])
+                        or actual.get("source_content_sha256", digest) != digest):
+                    continue
+                execution_match = "xunji_record_id" in actual and "source_content_sha256" in actual
+                if not (execution_match or same_id or confirmed):
+                    continue
             content_overlap = max((len(set(action_keys(r)) & set(action_keys(o))) /
                                    max(1, len(set(action_keys(o)))) for o in originals), default=0)
-            if not (same_id or confirmed or same_title or content_overlap >= 0.5):
+            if not (execution_match or same_id or confirmed or same_title or content_overlap >= 0.5):
                 continue
-            basis = "user_confirmation" if confirmed else "receipt_record_id" if same_id else "candidate_only"
+            basis = ("user_confirmation" if confirmed else "receipt_record_id" if same_id else
+                     "execution_record_id" if execution_match else "candidate_only")
             candidates.append({"record_id": r["id"], "current_date": r.get("datestr"),
                 "is_completed": bool(r.get("is_completed")), "basis": basis,
                 "title_matches": same_title, "action_overlap": content_overlap,
@@ -113,6 +134,8 @@ def reconcile(sessions, records, receipts=(), confirmed_links=()):
                     r.get("source_content_sha256") != o.get("source_content_sha256") for o in originals
                     if str(o["id"]) != str(r["id"])),
                 "sync_type": r.get("sync_type"), "record_version": r.get("version")})
+        if completed and not candidates:
+            continue
         proven = [c for c in candidates if c["basis"] != "candidate_only"]
         status = "linked" if len(proven) == 1 else "ambiguous" if len(proven) > 1 else (
             "copy_or_extra_requires_confirmation" if candidates else

@@ -99,7 +99,8 @@ def session_candidates(sessions, records):
     for session in sessions:
         if session["schedule"]["state"] in {"completed", "skipped", "cancelled"}:
             continue
-        matches = [r for r in records if not deleted(r) and r["title"] == session["prescription"]["title"] and r["is_completed"]]
+        title = session["prescription"].get("title") or session["session_id"]
+        matches = [r for r in records if not deleted(r) and r["title"] == title and r["is_completed"]]
         if matches:
             result.append({"session_id": session["session_id"], "current_state": session["schedule"]["state"],
                 "scheduled_for": session["schedule"].get("scheduled_for"),

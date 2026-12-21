@@ -1,7 +1,13 @@
 > Created time: 2026-08-16 09:48
-> Modified time: 2026-12-20 17:14
+> Modified time: 2026-12-21 18:32
 
-# Fitness Data Bridge 1.0.15
+# Fitness Data Bridge 1.0.16
+
+- Supports separate start and reminder times for home core sessions.
+- Uses the last published schedule across local revisions and protects edited records when a legacy receipt lacks a content digest.
+- Restores notes and alarms for verified published events in place and retains read-only execution links for completed sessions.
+
+## Previous 1.0.15 release
 
 - Reconciles prior release identities and limits replacements to the authorized unfinished sessions.
 - Verifies the Xunji transaction and Calendar projection together, including retained schedules, reminder times and exact readback.

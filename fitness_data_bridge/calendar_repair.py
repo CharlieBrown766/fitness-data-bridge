@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 from typing import Any
 
 from .calendar_reminders import reminder_at_values
 from .calendar_writer import readback_calendar, update_calendar_events
 from .errors import ValidationError, WriteGateError
-from .io import atomic_write_json, canonical_sha256, load_json, sha256_file
-from .layout import WorkspaceLayout
-from .release_bridge import project_release_path
+from .io import atomic_write_json, canonical_sha256, load_json
+from .layout import WorkspaceLayout, resolve_workspace
+from .publisher import _publication_lock
+from .release_bridge import project_calendar_repair_path
 
 
 CALENDAR_REPAIR_AUTHORIZATION_KEYS = {
@@ -118,7 +121,7 @@ def dry_run_calendar_repair(
 ) -> dict[str, Any]:
     if sys.platform != "darwin":
         raise WriteGateError("Calendar event inspection requires the target macOS device")
-    _, release, projection = project_release_path(workspace, release_path)
+    _, release, projection = project_calendar_repair_path(workspace, release_path)
     preview = _calendar_preview(projection)
     return {
         "status": preview["status"],
@@ -144,9 +147,10 @@ def _authorization(
     release: dict[str, Any],
     projection: dict[str, Any],
     layout: WorkspaceLayout,
-) -> str:
+) -> tuple[str, str]:
     source = Path(path).expanduser().resolve()
-    value = load_json(source)
+    raw = source.read_bytes()
+    value = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(value, dict) or set(value) != CALENDAR_REPAIR_AUTHORIZATION_KEYS:
         raise WriteGateError("Calendar repair authorization must use the exact schema 1.1")
     expected = {
@@ -164,7 +168,7 @@ def _authorization(
         "one_time": True,
     }
     for key, item in expected.items():
-        if value.get(key) != item:
+        if type(value.get(key)) is not type(item) or value[key] != item:
             raise WriteGateError(f"Calendar repair authorization mismatch: {key}")
     try:
         expires = datetime.fromisoformat(str(value["expires_at"]))
@@ -172,16 +176,20 @@ def _authorization(
         raise ValidationError("Authorization expires_at must be ISO-8601") from exc
     if expires.tzinfo is None or expires <= datetime.now(timezone.utc).astimezone(expires.tzinfo):
         raise WriteGateError("Authorization has expired")
-    digest = sha256_file(source)
+    digest = hashlib.sha256(raw).hexdigest()
+    content_digest = canonical_sha256(value)
     if layout.receipts_dir.exists():
         for receipt_path in layout.receipts_dir.glob("*.json"):
             try:
                 receipt = load_json(receipt_path)
-            except (OSError, ValueError):
-                continue
-            if isinstance(receipt, dict) and receipt.get("authorization_sha256") == digest:
+            except (OSError, ValueError) as exc:
+                raise WriteGateError("Cannot verify prior Calendar authorizations") from exc
+            if isinstance(receipt, dict) and (
+                receipt.get("authorization_sha256") == digest
+                or receipt.get("authorization_content_sha256") == content_digest
+            ):
                 raise WriteGateError("Authorization was already consumed")
-    return digest
+    return digest, content_digest
 
 
 def repair_calendar_events(
@@ -192,11 +200,17 @@ def repair_calendar_events(
 ) -> dict[str, Any]:
     if sys.platform != "darwin":
         raise WriteGateError("Calendar event repair requires the target macOS device")
-    layout, release, projection = project_release_path(workspace, release_path)
+    layout = resolve_workspace(workspace)
+    with _publication_lock(layout):
+        _, release, projection = project_calendar_repair_path(layout, release_path)
+        return _repair_locked(layout, release, projection, authorization_path)
+
+
+def _repair_locked(layout, release, projection, authorization_path):
     preview = _calendar_preview(projection)
     if preview["status"] != "dry-run passed":
         raise WriteGateError("Calendar event repair dry-run is blocked")
-    authorization_sha256 = _authorization(
+    authorization_sha256, authorization_content_sha256 = _authorization(
         authorization_path,
         release=release,
         projection=projection,
@@ -216,6 +230,7 @@ def repair_calendar_events(
         "release_sha256": projection["source"]["release_sha256"],
         "projection_sha256": canonical_sha256(projection),
         "authorization_sha256": authorization_sha256,
+        "authorization_content_sha256": authorization_content_sha256,
         "calendar_dry_run": preview,
         "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }

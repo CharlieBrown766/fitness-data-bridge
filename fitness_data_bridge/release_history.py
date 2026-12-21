@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -10,7 +11,7 @@ from .calendar_reminders import reminder_at_values
 from .errors import ValidationError, WriteGateError
 from .io import canonical_sha256, load_json
 from .layout import WorkspaceLayout
-from .session_bridge import TERMINAL_STATES, _state_scalar, _workspace_file
+from .session_bridge import TERMINAL_STATES, _state_scalar, _workspace_file, is_home_core
 
 
 def same_half(document: dict, release: dict) -> bool:
@@ -150,7 +151,7 @@ def _calendar_settings(event: dict) -> dict:
             raise ValueError
         if reminder_at_values(settings) != sorted(alarms):
             raise ValueError
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:
         raise WriteGateError("Incomplete or ambiguous previous Calendar readback") from exc
     return settings
 
@@ -192,17 +193,27 @@ def _check_receipt_scope(receipt: dict, ids: list[str]) -> None:
 def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> dict[str, dict[str, Any]]:
     """Follow per-session receipts, since a prior revision may carry earlier publications."""
     receipts = {}
+    references = {}
     unresolved = set()
+    succeeded = set()
     ids = [s["session_id"] for s in previous["sessions"]]
-    for _, receipt in release_receipts(layout, release):
+    for path, receipt in release_receipts(layout, release):
         revision = receipt.get("revision")
         if type(revision) is not int or revision < 1:
             raise WriteGateError("Invalid publication receipt revision")
-        if revision > previous["revision"]:
+        if receipt.get("status") == "failed" and "database" not in receipt:
             continue
+        if revision > previous["revision"] and revision >= release["revision"]:
+            if previous["revision"] == release["revision"]:
+                raise WriteGateError("A newer publication already exists")
+            continue
+        if revision > previous["revision"] or previous["status"] != "published":
+            raise WriteGateError("Reconcile the previous publication before creating a revision")
+        identity = (revision, receipt.get("release_sha256"), receipt.get("projection_sha256"))
+        if not all(isinstance(value, str) and value for value in identity[1:]):
+            raise WriteGateError("Incomplete publication identity")
         if receipt.get("status") != "succeeded":
-            if receipt.get("status") != "failed" or "database" in receipt:
-                unresolved.add(revision)
+            unresolved.add(identity)
             continue
         if receipt.get("session_ids") != ids:
             raise WriteGateError("Prior receipt does not bind the same ordered sessions")
@@ -212,14 +223,10 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
             _check_receipt_scope(receipt, ids)
         if revision in receipts and receipt != receipts[revision]:
             raise WriteGateError("Ambiguous successful receipts for the same revision")
-        if (
-            revision == previous["revision"]
-            and previous["status"] == "confirmed"
-            and receipt.get("release_sha256") != canonical_sha256(previous)
-        ):
-            raise WriteGateError("Prior receipt does not match the confirmed release")
         receipts[revision] = receipt
-    if unresolved - receipts.keys():
+        succeeded.add(identity)
+        references[revision] = path.relative_to(layout.root).as_posix()
+    if unresolved - succeeded:
         raise WriteGateError("Resolve the previous partial publication before creating a revision")
 
     result = {}
@@ -233,6 +240,10 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
             if sid not in receipt.get("projected_session_ids", ids):
                 continue
             cal = receipt.get("calendar_readback", {})
+            if (not isinstance(cal, dict) or not isinstance(cal.get("events"), list)
+                    or any(not isinstance(e, dict) for e in cal["events"])
+                    or cal.get("event_count") != len(cal["events"])):
+                raise WriteGateError("Incomplete prior Calendar readback")
             events = [e for e in cal.get("events", []) if (e.get("date"), e.get("title")) == key]
             mappings = [m for m in receipt.get("database_identity_map", []) if m.get("session_id") == sid]
             if not events and not mappings and "projected_session_ids" not in receipt:
@@ -240,17 +251,23 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
             if len(events) != 1 or cal.get("status") != "Calendar read back":
                 raise WriteGateError(f"Missing or ambiguous Calendar identity for {sid}")
             event = _calendar_settings(events[0])
+            if "calendar_targets" in receipt:
+                timing = {k: events[0][k] for k in ("calendar", "start_time", "duration_minutes", "reminder_at")}
+                if not isinstance(receipt["calendar_targets"], dict) or receipt["calendar_targets"].get(sid) != timing:
+                    raise WriteGateError(f"Calendar timing differs from the published projection for {sid}")
             if (
                 receipt.get("prescription_hashes", {}).get(sid, old["prescription_sha256"])
                 != old["prescription_sha256"]
             ):
                 raise WriteGateError(f"Prior receipt prescription differs for {sid}")
             # Prefer retained line breaks when they agree with the normalized EventKit readback.
-            notes = receipt.get("calendar_notes", {}).get(sid)
-            if isinstance(notes, str) and notes.split() == event["notes"].split():
+            if "calendar_notes" in receipt:
+                notes = receipt["calendar_notes"].get(sid) if isinstance(receipt["calendar_notes"], dict) else None
+                if not isinstance(notes, str) or notes.split() != event["notes"].split():
+                    raise WriteGateError(f"Calendar notes differ from the published projection for {sid}")
                 event["notes"] = notes
             row = None
-            if mappings or old["session_type"] == "strength":
+            if mappings or old["session_type"] == "strength" or is_home_core(old):
                 db = receipt.get("database_readback", {})
                 rows = [r for r in db.get("rows", []) if (r.get("date"), r.get("title")) == key]
                 if (
@@ -271,11 +288,20 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
                 if row["id"] not in receipt.get("database", {}).get("inserted_ids", []):
                     raise WriteGateError("Prior database row is not part of the publication transaction")
                 if "record_sha256" in rows[0]:
-                    row["record_sha256"] = rows[0]["record_sha256"]
+                    digest = rows[0]["record_sha256"]
+                    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise WriteGateError(f"Invalid prior Xunji content evidence for {sid}")
+                    row["record_sha256"] = digest
+                elif receipt["connector_receipt_schema_version"] != "2.0":
+                    raise WriteGateError(f"Missing prior Xunji content evidence for {sid}")
             result[sid] = {
                 "event": event,
                 "row": row,
                 "receipt_sha256": canonical_sha256(receipt),
+                "receipt_ref": references[revision],
+                "receipt_revision": revision,
+                "release_sha256": receipt.get("release_sha256"),
+                "finished_at": receipt.get("finished_at"),
                 "unchanged": old["prescription_sha256"] == new["prescription_sha256"],
             }
             break

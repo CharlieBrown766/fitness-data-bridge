@@ -103,6 +103,58 @@ class PublicationTests(unittest.TestCase):
     def project(self):
         return project_release(self.r, layout=self.layout)
 
+    def legacy_receipt(self):
+        for batch in (self.receipt["database_readback"], self.receipt["database"]["readback"]):
+            for row in batch["rows"]:
+                row.pop("record_sha256")
+        dump(self.prior, self.receipt)
+
+    def test_legacy_content_is_checked_again_in_transaction(self):
+        self.legacy_receipt()
+        p = self.project()
+        self.assertEqual("dry-run passed", self.executor.dry_run(p)["status"])
+        original = self.execute("select movement from localtrains where id=106")[0][0]
+        for change in ("note", "reps"):
+            with self.subTest(change=change):
+                movements = json.loads(original)
+                if change == "note":
+                    movements[0]["note"] = "local edit"
+                else:
+                    movements[0]["sets"][0]["reps"] = 123
+                edited = json.dumps(movements, ensure_ascii=False, separators=(",", ":"))
+                self.execute("update localtrains set movement=? where id=106", (edited,))
+                with self.assertRaises(WriteGateError):
+                    self.executor.write(p)
+                preview = self.executor.dry_run(self.project())
+                self.assertEqual(["record_edited"], [r["reason"] for r in preview["blocked_rows"]])
+                self.assertEqual([(edited, 0)], self.execute("select movement,delflag from localtrains where id=106"))
+                self.assertEqual([(6,)], self.execute("select count(*) from localtrains"))
+
+    def test_legacy_unmodified_record_can_move_without_rewriting_receipt(self):
+        self.legacy_receipt()
+        original = self.prior.read_bytes()
+        p = self.project()
+        self.assertTrue(all(row.get("record_sha256") for row in p["database_previous_rows"]))
+        self.assertEqual([101, 102, 103, 104, 105, 106], self.executor.write(p)["soft_deleted_ids"])
+        self.assertEqual(original, self.prior.read_bytes())
+
+    def test_missing_hash_is_never_an_executor_wildcard(self):
+        p = self.project()
+        del p["database_previous_rows"][-1]["record_sha256"]
+        for artifact in (p, {k: v for k, v in p.items() if k != "database_previous_rows"}):
+            self.assertEqual("dry-run blocked", self.executor.dry_run(artifact)["status"])
+            with self.assertRaises(WriteGateError):
+                self.executor.write(artifact)
+
+    def test_changed_prescription_cannot_reconstruct_legacy_content(self):
+        self.legacy_receipt()
+        changed = self.r["sessions"][0]
+        changed["prescription"]["movements"][0]["sets"][0]["reps"] = 17
+        changed["prescription_sha256"] = canonical_sha256(changed["prescription"])
+        dump(self.root / "状态/session-index-v5.json", self.r["sessions"])
+        with self.assertRaisesRegex(WriteGateError, "legacy Xunji"):
+            self.project()
+
     def test_move_with_both_scopes_and_receipt_times(self):
         p = self.project()
         self.assertEqual(8, len(p["database_delete_scope"]))
@@ -166,6 +218,24 @@ class PublicationTests(unittest.TestCase):
         dump(self.layout.receipts_dir / "ambiguous.json", dict(self.receipt, projection_sha256="0" * 64))
         with self.assertRaises(WriteGateError):
             self.project()
+
+    def test_partial_recovery_requires_the_same_release_and_projection(self):
+        path = self.layout.receipts_dir / "partial.json"
+        partial = dict(self.receipt, status="partial")
+        dump(path, partial)
+        self.project()
+        for field in ("release_sha256", "projection_sha256"):
+            dump(path, {**partial, field: "0" * 64})
+            with self.subTest(field=field), self.assertRaises(WriteGateError):
+                self.project()
+
+    def test_invalid_prior_digest_cannot_fall_back_to_legacy_reconstruction(self):
+        for value in (None, "", "0" * 63, ["invalid"]):
+            receipt = deepcopy(self.receipt)
+            receipt["database_readback"]["rows"][0]["record_sha256"] = value
+            dump(self.prior, receipt)
+            with self.subTest(value=value), self.assertRaises(WriteGateError):
+                self.project()
 
     def test_revision_receipt_needs_explicit_scope_and_sync_evidence(self):
         receipt = {

@@ -75,6 +75,56 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual([1, 2], duplicate_groups([row, {**row, "id": 2}])[0]["source_ids"])
         self.assertEqual([], duplicate_groups([row, {**row, "id": 2, "start": 300, "end": 400}]))
 
+    def test_completed_execution_is_read_only_and_needs_unique_evidence(self):
+        session = {
+            "session_id": "s", "prescription": {"title": "Pull"},
+            "schedule": {"state": "completed", "scheduled_for": "2026-01-01"},
+            "execution": {"actual": {"xunji_record_id": 1, "source_content_sha256": "a" * 64}},
+        }
+        record = {
+            "id": 1, "title": "Pull", "datestr": "2026-01-02", "is_completed": True,
+            "source_content_sha256": "a" * 64, "sync_type": "done", "actions": [],
+        }
+        before = copy.deepcopy((session, record))
+        (item,) = reconcile([session], [record])["sessions"]
+        self.assertEqual("linked", item["status"])
+        self.assertEqual("execution_record_id", item["candidates"][0]["basis"])
+        self.assertFalse(item["lifecycle_mutation"])
+        self.assertEqual(before, (session, record))
+        for change in ({"id": 2}, {"source_content_sha256": "b" * 64}, {"delflag": 1},
+                       {"sync_type": "not_sync"}, {"is_completed": False}):
+            with self.subTest(change=change):
+                links = reconcile([session], [{**record, **change}])["sessions"]
+                self.assertFalse(any("selected_record_id" in item for item in links))
+        self.assertEqual("ambiguous", reconcile([session], [record, record])["sessions"][0]["status"])
+        both = reconcile([session, dict(session, session_id="s2")], [record])
+        self.assertEqual(2, len(both["sessions"]))
+        self.assertTrue(all("selected_record_id" not in item for item in both["sessions"]))
+        for state in ("skipped", "cancelled"):
+            terminal = dict(session, schedule={"state": state})
+            self.assertEqual([], reconcile([terminal], [record])["sessions"])
+
+    def test_completed_receipt_identity_cannot_override_execution(self):
+        session = {
+            "session_id": "s", "prescription": {"title": "Pull"},
+            "schedule": {"state": "completed", "scheduled_for": "2026-01-01"},
+            "execution": {"actual": {}},
+        }
+        identity = {"date": "2026-01-01", "title": "Pull"}
+        record = {
+            "id": 1, "title": "Pull", "datestr": identity["date"], "is_completed": True,
+            "source_content_sha256": "a" * 64, "sync_type": "done", "actions": [],
+        }
+        receipt = {"status": "succeeded", "database_identity_map": [{"session_id": "s", **identity}],
+                   "database_readback": {"rows": [{"id": 1, **identity}]}}
+        self.assertEqual([], reconcile([session], [record])["sessions"])
+        (link,) = reconcile([session], [record], [receipt])["sessions"]
+        self.assertEqual(1, link["selected_record_id"])
+        for actual in ({"xunji_record_id": 2}, {"source_content_sha256": "b" * 64}):
+            session["execution"]["actual"] = actual
+            links = reconcile([session], [record], [receipt])["sessions"]
+            self.assertFalse(any("selected_record_id" in item for item in links))
+
     def test_deleted_original_is_not_automatically_skipped(self):
         s = {"session_id": "s", "prescription": {"title": "Pull"},
              "schedule": {"state": "scheduled", "scheduled_for": "2026-01-01"}}

@@ -1,5 +1,5 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-12-21 18:03
+> Modified time: 2026-12-21 18:32
 
 # Operations
 
@@ -41,6 +41,12 @@ session and preserve the previous event time, duration, notes and alarms when
 only the date changes. Include the old and new identities in the replacement
 window and verify that superseded records are absent.
 
+For consecutive local edits, use the latest confirmed revision. The connector
+follows each recorded predecessor to the last published dates. Resolve any
+interrupted publication before advancing the index. For an older 2.0 receipt
+without record digests, a date move requires an unchanged prescription whose
+serialized movements and note match the existing record exactly.
+
 Use the exact `authorization_schema_version` and `operation` advertised by
 the preview. Revisions require schema `2.1`, operation
 `publish_half_block_release` and the preview's `projection_sha256` in
@@ -80,6 +86,13 @@ receipt path to Planner for lifecycle reconciliation.
 
 Run `scripts/fitness_data_bridge_calendar_repair.py --workspace <Fitness> --release <workspace-relative-release.json>` on the target Mac for a read-only comparison of exact event identities, current notes and all EventKit alarm timestamps against the projection.
 
+After Planner records publication, supply the current revision's `artifact.json`
+or its retained `confirmed.json`. Both resolve to the same published events
+through the active session index and successful receipts. Carried sessions
+retain their own published clocks and alarms. Terminal sessions are excluded.
+Repair preserves the calendar, title, date, start and duration, and never
+creates or removes an event.
+
 Live repair adds `--write --authorization <file>`. Its schema-1.1 authorization binds the exact release identity and hash, ordered session IDs, replacement window and projection hash with `operation: repair_release_calendar_event_details`, `confirmed: true`, `one_time: true`, and a timezone-aware `expires_at`. The operation changes only notes and alarms in place, sets the per-event default-alert suppression state, replaces explicit alerts with the exact projected alarms, performs one EventKit batch, and writes one notes-and-reminders readback receipt. Readback must verify that suppression state as well as both timestamps and the notes.
 
 EventKit inspection and mutation require Full Calendar Access. Check with `scripts/fitness_data_bridge_calendar_access.py`; add `--request` only while the user is present to approve the macOS permission prompt. If a remote macOS session returns denied without displaying a prompt, stop retrying and have the user grant Full Calendar Access to the responsible remote-login process in System Settings before continuing.
@@ -105,7 +118,7 @@ Live publication requires `--write --authorization <file>` on the target Mac. Th
 }
 ```
 
-Strength sessions are written to Xunji SQLite, synchronized through SynFit and published to Apple Calendar. Cardio and recovery sessions publish only their Calendar event. Receipts are stored under `运行/receipts/data-bridge/`. A partial failure retains before/after snapshots and writes a partial receipt; do not retry it as a fresh write.
+Strength and home core sessions are written to Xunji SQLite, synchronized through SynFit and published to Apple Calendar. Cardio and other recovery sessions publish only their Calendar event. Receipts are stored under `运行/receipts/data-bridge/`. A partial failure retains before/after snapshots and writes a partial receipt. Use recovery for the original revision.
 
 ## Xunji API and facts
 
@@ -119,7 +132,7 @@ database signature to remain stable for the configured settle interval.
 
 ## Review retained Xunji facts
 
-For retained Xunji facts, `python -m fitness_data_bridge.facts_review --workspace <Fitness> --facts <week.json> [<week.json> ...]` recalculates statistics using the hash-bound personal catalog, returns source hashes and traceable feedback, and proposes title-based session matches for review. It writes nothing and does not treat candidates as completed sessions. Use publication receipt identities and user corrections to resolve candidates. `source_sync_eligible` describes the original refresh; `statistics_complete` independently describes classification completeness. Missing historical mappings are personal-data work, not automatic plugin-development requests.
+For retained Xunji facts, `python -m fitness_data_bridge.facts_review --workspace <Fitness> --facts <week.json> [<week.json> ...]` recalculates statistics using the hash-bound personal catalog and returns traceable feedback. For open sessions, use publication receipt identities and user corrections to resolve candidates. For completed sessions, a matching execution record ID and content digest can restore a read-only link. Titles alone never establish completion. Skipped and cancelled sessions are excluded. `source_sync_eligible` describes the original refresh. `statistics_complete` independently describes classification completeness.
 
 Live refresh retains the prior raw/facts bytes in sibling `history/<sha256>.json` before replacing a weekly latest view. Bind plan evidence to a retained snapshot and hash when reproducibility matters. Normalized fields never authorize rewriting completed Xunji rows.
 

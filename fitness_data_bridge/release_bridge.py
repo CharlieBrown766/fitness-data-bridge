@@ -8,8 +8,9 @@ from typing import Any
 
 from .errors import ValidationError, WriteGateError
 from .io import canonical_sha256, load_json
-from .layout import WorkspaceLayout, resolve_workspace
-from .release_history import check_index, check_previous, previous_targets
+from .layout import WorkspaceLayout, resolve_workspace, resolve_workspace_path
+from .release_history import check_index, check_previous, previous_targets, release_receipts
+from .sqlite_executor import planned_record_digest
 from .session_bridge import (
     TERMINAL_STATES,
     _workspace_file,
@@ -259,6 +260,13 @@ def _previous(layout: WorkspaceLayout, release: dict) -> dict | None:
     return previous
 
 
+def _publication_base(layout: WorkspaceLayout, previous: dict) -> dict:
+    """Walk checked local edits back to the snapshot whose dates reached the apps."""
+    while previous["status"] != "published" and previous["revision"] > 1:
+        previous = _previous(layout, previous)
+    return previous
+
+
 def _read_release(
     workspace: str | Path | WorkspaceLayout | None,
     release_path: str | Path,
@@ -292,7 +300,7 @@ def project_release(
     _validate_structure(release, require_publishable=True)
     previous = _previous(layout, release)
     check_index(layout, release, previous)
-    prior = previous_targets(layout, previous, release) if previous else {}
+    prior = previous_targets(layout, _publication_base(layout, previous), release) if previous else {}
     registry = registry or load_connector_registry(layout)
     capabilities = load_action_capabilities(layout)
     scheduled_sessions = [
@@ -357,6 +365,13 @@ def project_release(
         if bool(batch["app_records"]) != (target["row"] is not None):
             raise WriteGateError(f"Reconcile changed Xunji coverage for {sid} before replacing")
         if target["row"] is not None:
+            if "record_sha256" not in target["row"]:
+                # Legacy 2.0 readbacks predate record digests. Only an unchanged
+                # prescription can supply the expected old payload on a date move.
+                # Never derive this fingerprint from the live (possibly edited) row.
+                if not target["unchanged"]:
+                    raise WriteGateError(f"Reconcile legacy Xunji content before changing {sid}")
+                target["row"]["record_sha256"] = planned_record_digest(batch["app_records"][0])
             previous_rows.append(target["row"])
             old_db = {k: target["row"][k] for k in ("date", "title")}
             if old_db not in database_scope:
@@ -405,3 +420,92 @@ def project_release_path(
 ) -> tuple[WorkspaceLayout, dict[str, Any], dict[str, Any]]:
     layout, release = _read_release(workspace, release_path)
     return layout, release, project_release(release, layout=layout)
+
+
+def project_calendar_repair_path(
+    workspace: str | Path | WorkspaceLayout | None, release_path: str | Path
+) -> tuple[WorkspaceLayout, dict, dict]:
+    """Bind repair to the recorded publication without reopening it for publication."""
+    layout = resolve_workspace(workspace)
+    path = resolve_workspace_path(layout.root, str(release_path), field="release_path")
+    if path.name == "confirmed.json":
+        path = path.with_name("artifact.json")
+        if not path.is_file():
+            raise WriteGateError("Missing published artifact for the retained confirmation")
+    _, release = _read_release(layout, path)
+    _validate_structure(release, require_publishable=False)
+    if release["status"] == "confirmed" and Path(release_path).name != "confirmed.json":
+        # Compatibility for older, unrecorded releases. Never bypass recovery
+        # when Bridge has already started writing this revision.
+        for _, receipt in release_receipts(layout, release):
+            if receipt.get("revision") == release["revision"] and (
+                receipt.get("status") != "failed" or "database" in receipt
+            ):
+                raise WriteGateError("Reconcile this publication before Calendar repair")
+        return layout, release, project_release(release, layout=layout)
+    if (
+        release["status"] != "published"
+        or path.name != "artifact.json"
+        or not path.is_relative_to((layout.root / "计划/blocks").resolve())
+        or path.parent.name != f"r{release['revision']:02d}"
+        or path.parent.parent.name != release["release_id"]
+    ):
+        raise WriteGateError("Expected the active published half-Block artifact")
+    check_index(layout, release, None, staged=True)
+    snapshot = path.with_name("confirmed.json")
+    if not snapshot.is_file():
+        raise WriteGateError("Missing original confirmed release")
+    _, confirmed = _read_release(layout, snapshot)
+    _validate_structure(confirmed, require_publishable=True)
+    _previous(layout, confirmed)
+    if any(confirmed[k] != release[k] for k in RELEASE_KEYS - {"sessions", "status"}) or len(
+        confirmed["sessions"]
+    ) != len(release["sessions"]):
+        raise WriteGateError("Published and confirmed release identities disagree")
+    digest = canonical_sha256(confirmed)
+    targets = previous_targets(layout, release, release)
+    events = []
+    for old, session in zip(confirmed["sessions"], release["sessions"], strict=True):
+        sid = session["session_id"]
+        schedule = session["schedule"]
+        before = old["schedule"]
+        if schedule["state"] in TERMINAL_STATES:
+            if old["session_id"] != sid or old["prescription_sha256"] != session["prescription_sha256"]:
+                raise WriteGateError("Terminal session differs from its confirmed identity")
+            continue
+        if schedule["state"] != "published" or not schedule["history"]:
+            raise WriteGateError(f"Unpublished session in Calendar repair: {sid}")
+        target = targets[sid]
+        evidence = {
+            "kind": "half_block_published",
+            "at": target["finished_at"],
+            "evidence_ref": target["receipt_ref"],
+        }
+        if not target["finished_at"] or schedule["history"][-1] != evidence:
+            raise WriteGateError(f"Missing publication evidence for {sid}")
+        if before["state"] == "scheduled":
+            if target["receipt_revision"] != release["revision"] or target["release_sha256"] != digest:
+                raise WriteGateError("Calendar receipt does not bind the original confirmation")
+            before = {
+                **before, "state": "published", "revision": before["revision"] + 1,
+                "history": [*before["history"], evidence],
+            }
+        if session != {**old, "schedule": before}:
+            raise WriteGateError(f"Published session differs from its confirmation: {sid}")
+        events.append(target["event"])
+    if not events or len({(e["calendar"], e["date"], e["title"]) for e in events}) != len(events):
+        raise WriteGateError("Calendar repair requires unique, nonterminal published events")
+    dates = [e["date"] for e in events]
+    return layout, release, {
+        "source": {
+            **{k: release[k] for k in ("phase_id", "block_id", "release_id", "revision")},
+            "release_sha256": canonical_sha256(release),
+            "confirmed_release_sha256": digest,
+            "session_ids": [s["session_id"] for s in release["sessions"]],
+            "projected_session_ids": list(targets),
+            "previous_receipt_sha256": {sid: target["receipt_sha256"] for sid, target in targets.items()},
+        },
+        "replacement_window": {"start": min(dates), "end": max(dates)},
+        "calendar_events": events,
+        "calendar_delete_scope": [],
+    }
