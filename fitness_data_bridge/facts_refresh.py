@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .backup import discover_xunji_database
 from .errors import FitnessDataBridgeError
 from .layout import resolve_workspace
+from .feedback_source import decode_note, experience_fields, interval
 
 
 def resolve_timezone() -> tzinfo:
@@ -355,12 +356,7 @@ def parse_json_text(value: Any, default: Any) -> Any:
 
 
 def note_text(note: Any) -> str:
-    parsed = parse_json_text(note, "")
-    if isinstance(parsed, dict):
-        return str(parsed.get("text") or "").strip()
-    if isinstance(parsed, str):
-        return parsed.strip()
-    return ""
+    return decode_note(note)["text"]
 
 
 def number_value(value: Any) -> float | None:
@@ -607,8 +603,8 @@ def query_week_records(db_path: Path, week: WeekRange,
                 "title": title,
                 "start": row_dict.get("start"),
                 "end": row_dict.get("end"),
-                "note_text": note_text(row_dict.get("note")),
-                "experience_text": note_text(row_dict.get("note")),
+                **experience_fields(raw_note, source="native", present="note" in row_dict),
+                "timing": interval(row_dict.get("start"), row_dict.get("end")),
                 "sync_type": row_dict.get("sync_type"),
                 "version": row_dict.get("version"),
                 "is_rest": is_rest,

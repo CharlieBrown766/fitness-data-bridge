@@ -54,7 +54,12 @@ def load_connector_registry(layout: WorkspaceLayout) -> dict[str, Any]:
     value = load_json(path)
     if not isinstance(value, dict) or value.get("connector_registry_schema_version") != "1.0":
         raise ValidationError("Unsupported connector registry")
-    if value.get("selected_connector", {}).get("plugin") != "fitness-data-bridge":
+    selected = value.get("selected_connector")
+    provider = "fitness-planner" if (Path(__file__).resolve().parents[1] / "connector.json").is_file() else "fitness-data-bridge"
+    if (not isinstance(selected, dict)
+            or selected.get("logical_id", selected.get("plugin")) != "fitness-data-bridge"
+            or selected.get("plugin", "fitness-data-bridge") != "fitness-data-bridge"
+            or selected.get("provider", provider) != provider):
         raise ValidationError("fitness-data-bridge is not the selected connector")
     return value
 

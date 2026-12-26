@@ -50,7 +50,10 @@ def receipt_links(receipts):
         for item in receipt.get("database_identity_map", []):
             matches = [r for r in rows if r.get("date") == item.get("date")
                        and r.get("title") == item.get("title")]
-            if len(matches) == 1:
+            owners = {i.get("session_id") for i in receipt.get("database_identity_map", [])
+                      if (i.get("date"), i.get("title")) == (item.get("date"), item.get("title"))}
+            if (len(matches) == len(owners) == 1 and item.get("session_id") and not deleted(matches[0])
+                    and matches[0].get("id") not in (None, "")):
                 links.setdefault(item["session_id"], set()).add(str(matches[0]["id"]))
     return links
 

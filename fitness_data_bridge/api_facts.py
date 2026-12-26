@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 
 from .errors import ValidationError
-from .facts_refresh import WeekRange, analyze_action, build_summary, classify_record, facts_hash, note_text, parse_date
+from .facts_refresh import WeekRange, analyze_action, build_summary, classify_record, facts_hash, parse_date
+from .feedback_source import experience_fields, interval
 from .layout import resolve_workspace, resolve_workspace_path
 from .session_bridge import _state_scalar, _workspace_file
 from .xunji_client import SCHEMA_VERSION, TRAINS_PATH, validate_datestr
@@ -195,12 +196,14 @@ def normalize_api_week(payload: dict, *, week_start: str, registry_data: bytes,
         except ValueError:
             metadata = None
         record = {"id": train.get("localid"), "version": train.get("version"), "datestr": day.isoformat(),
-            "title": title, "start": train.get("start"), "end": train.get("end"), "delflag": 0,
+            "title": title, "start": train.get("start"), "end": train.get("end"), "delflag": train.get("delflag", 0),
             "is_completed": completed, "is_rest": is_rest, "is_cardio": is_cardio, "is_strength": is_strength,
             "sync_type": "api_read", "source_content_sha256": facts_hash(train),
             "source_actions": deepcopy(movements), "source_note": deepcopy(raw_note),
             "heart_rate": deepcopy(train.get("heartRate", metadata.get("heartRate") if isinstance(metadata, dict) else None)),
-            "note_text": note_text(raw_note), "experience_text": note_text(raw_note), "actions": actions, "parts": {}}
+            **experience_fields(raw_note, source="api", present="note" in train,
+                                truncated=bool(train.get("note_truncated"))),
+            "timing": interval(train.get("start"), train.get("end")), "actions": actions, "parts": {}}
         for target, field in (("sets", "counted_sets"), ("side_sets", "counted_side_sets"),
                               ("reps", "counted_reps"), ("side_reps", "counted_side_reps"),
                               ("tonnage", "counted_tonnage"), ("heat_sets", "heat_sets")):

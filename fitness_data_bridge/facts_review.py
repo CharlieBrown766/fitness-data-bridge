@@ -3,19 +3,24 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
 
 from .facts_refresh import analyze_action, build_summary, classify_record, facts_hash, file_sha256, parse_date, WeekRange
 from .reconciliation import reconcile, deleted
+from .feedback_source import action_notes, interval, restore_experience, unbound_notes
 from .layout import resolve_workspace, resolve_workspace_path
+from .observations import feedback_id, inventory, record_links
 from .session_bridge import load_action_capabilities, _state_scalar
 
 
 def review_payload(payload, capabilities):
     records = []
     for original in payload["records"]:
-        record = dict(original)
+        record = {**original, **restore_experience(original),
+                  "timing": interval(original.get("start"), original.get("end")),
+                  "unbound_notes": list(unbound_notes(original))}
         actions = []
         for action_index, action in enumerate(original["actions"]):
             # Retained facts use simplified field names; recover source shape
@@ -54,10 +59,15 @@ def review_payload(payload, capabilities):
                                     target[key] = deepcopy(source.get(key))
                             if any(k in source for k in ("dropSets", "items")):
                                 raw["source_issues"].append({"reason": "api_nested_shape_requires_api_adapter"})
-            actions.append(analyze_action(raw, record["is_completed"], capabilities))
+            notes = action_notes(original, action, action_index)
+            if len(notes) == 1 and not raw.get("note"):
+                raw["note"] = notes[0]["text"]
+            view = analyze_action(raw, record["is_completed"], capabilities)
+            actions.append(view)
         record["actions"] = actions
         record["is_rest"], record["is_cardio"], record["is_strength"] = classify_record(
             record["title"], actions, record["is_completed"])
+        record["is_cardio"] = record["is_cardio"] or original.get("is_cardio") is True
         for target, source in (("sets", "counted_sets"), ("side_sets", "counted_side_sets"),
                                ("reps", "counted_reps"), ("side_reps", "counted_side_reps"),
                                ("tonnage", "counted_tonnage"), ("heat_sets", "heat_sets")):
@@ -71,11 +81,34 @@ def review_payload(payload, capabilities):
     summary = build_summary(records, week)
     for surface in ("experience_feedback", "action_feedback"):
         for item in summary[surface]:
-            item["feedback_id"] = facts_hash({"surface": surface, "record_id": item["record_id"],
-                "action_key": item.get("action_key"), "action_index": item.get("action_index"), "text": item["text"]})
+            item["feedback_id"] = feedback_id(surface, item["record_id"], item["text"],
+                                              item.get("action_key"), item.get("action_index"))
             item["disposition"] = "unreviewed"
     return {"source_sync_eligible": payload.get("planning_eligible", False),
-            "summary": summary, "records": records}
+            "summary": summary, "records": records,
+            "feedback_inventory": inventory(records, record_links([], records, []))}
+
+
+def _current_decisions(matches):
+    """Compatibility reader for explicit, later supersession in one exact source."""
+    def observed(event):
+        try:
+            value = datetime.fromisoformat(event["observed_at"])
+            return value if value.utcoffset() is not None else None
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    retired = set()
+    for event in matches:
+        ids = event["effect"].get("supersedes_event_ids")
+        later = observed(event)
+        if event.get("status") in {"applied", "rejected"} and isinstance(ids, list) and later:
+            for prior in matches:
+                before = observed(prior)
+                if (prior["event_id"] in ids and prior["event_id"] != event["event_id"]
+                        and before and before < later):
+                    retired.add(prior["event_id"])
+    return [e for e in matches if e["event_id"] not in retired]
 
 
 def apply_feedback_dispositions(reviewed, events):
@@ -86,6 +119,7 @@ def apply_feedback_dispositions(reviewed, events):
                 matches = [event for event in events
                            if event.get("effect", {}).get("feedback_id") == item["feedback_id"]
                            and event.get("effect", {}).get("source_sha256") == week["source_sha256"]]
+                matches = _current_decisions(matches)
                 if len(matches) == 1:
                     event = matches[0]
                     item.update(disposition=event["status"], correction_event_id=event["event_id"],
@@ -145,6 +179,12 @@ def main():
         if not link.get("original_text") or json.dumps(link["original_text"], ensure_ascii=False) not in source_text:
             raise ValueError("User confirmation text is absent from its source")
     reconciliation = reconcile(sessions, [r for w in reviewed for r in w["records"]], receipts, confirmed)
+    from .prompt_evidence import verified_prompts
+    baselines = [item for receipt in receipts for item in verified_prompts(receipt)]
+    for week in reviewed:
+        records = week["records"]
+        week["feedback_inventory"] = inventory(records, record_links(sessions, records, receipts, confirmed),
+            baselines, source={key: week[key] for key in ("source_path", "source_sha256")})
     output = {"review_schema_version": 2, "reconciliation": reconciliation, "capabilities_sha256": facts_hash(capabilities), "weeks": reviewed,
               "session_candidates": session_candidates(sessions, [r for w in reviewed for r in w["records"]])}
     print(json.dumps(output, ensure_ascii=False, indent=2))

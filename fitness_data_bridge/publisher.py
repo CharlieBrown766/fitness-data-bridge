@@ -537,6 +537,8 @@ def _execute_publication(layout, projection, receipt_path, receipt, label, datab
             receipt["calendar_readback"] = existing
         if receipt["calendar_readback"]["status"] != "Calendar read back":
             raise WriteGateError("Apple Calendar read-back did not match")
+        from .prompt_evidence import capture_prompts
+        receipt["published_prompts"] = capture_prompts(receipt, projection["app_records"])
         if confirmed_backup:
             receipt["backup_confirmed"] = confirmed_backup
         elif backup is not None:
