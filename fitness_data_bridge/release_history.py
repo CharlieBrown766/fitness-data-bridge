@@ -18,6 +18,13 @@ def same_half(document: dict, release: dict) -> bool:
     return all(document.get(key) == release[key] for key in ("phase_id", "block_id", "release_id"))
 
 
+def transaction_digest(receipt: dict) -> str:
+    """The same projected batch can have different records after an interrupted write."""
+    return canonical_sha256({k: receipt.get(k) for k in (
+        "phase_id", "block_id", "release_id", "revision", "release_sha256", "projection_sha256",
+        "session_ids", "database", "database_identity_map", "backup_operation_id")})
+
+
 def release_receipts(layout: WorkspaceLayout, release: dict) -> Iterator[tuple[Path, dict]]:
     for path in sorted(layout.receipts_dir.glob("*.json")):
         if not path.resolve().is_relative_to(layout.receipts_dir.resolve()):
@@ -213,7 +220,7 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
         if not all(isinstance(value, str) and value for value in identity[1:]):
             raise WriteGateError("Incomplete publication identity")
         if receipt.get("status") != "succeeded":
-            unresolved.add(identity)
+            unresolved.add(transaction_digest(receipt))
             continue
         if receipt.get("session_ids") != ids:
             raise WriteGateError("Prior receipt does not bind the same ordered sessions")
@@ -224,7 +231,7 @@ def previous_targets(layout: WorkspaceLayout, previous: dict, release: dict) -> 
         if revision in receipts and receipt != receipts[revision]:
             raise WriteGateError("Ambiguous successful receipts for the same revision")
         receipts[revision] = receipt
-        succeeded.add(identity)
+        succeeded.add(transaction_digest(receipt))
         references[revision] = path.relative_to(layout.root).as_posix()
     if unresolved - succeeded:
         raise WriteGateError("Resolve the previous partial publication before creating a revision")

@@ -18,7 +18,7 @@ from .errors import ValidationError, WriteGateError
 from .io import atomic_write_json, canonical_sha256, load_json, sha256_file
 from .layout import WorkspaceLayout, resolve_workspace, resolve_workspace_path
 from .release_bridge import project_release_path
-from .release_history import check_index, release_receipts
+from .release_history import check_index, release_receipts, transaction_digest
 from .session_bridge import load_next_session, project_session
 from .sqlite_executor import SQLitePlanExecutor
 from .synfit import launch_synfit, wait_for_sync
@@ -267,6 +267,7 @@ def _release_authorization(
 
 def _publication_state(layout, release, projection, resume_receipt):
     prior = None
+    attempts = set()
     if resume_receipt is not None:
         path = (layout.root / resume_receipt).resolve()
         if path.parent != layout.receipts_dir.resolve() or path.suffix != ".json":
@@ -286,6 +287,7 @@ def _publication_state(layout, release, projection, resume_receipt):
             continue
         if resume_receipt is None:
             raise WriteGateError("Incomplete publication exists. Inspect it before recovery")
+        attempts.add(transaction_digest(entry))
         if location.resolve() == path:
             prior = entry
     if resume_receipt is not None:
@@ -305,6 +307,8 @@ def _publication_state(layout, release, projection, resume_receipt):
             or prior.get("database_identity_map") != projection["database_identity_map"]
         ):
             raise WriteGateError("Recovery requires a matching receipt with committed database IDs")
+        if len(attempts) > 1:
+            raise WriteGateError("Resolve conflicting publication attempts before recovery")
     return prior
 
 

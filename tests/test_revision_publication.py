@@ -224,8 +224,10 @@ class PublicationTests(unittest.TestCase):
         partial = dict(self.receipt, status="partial")
         dump(path, partial)
         self.project()
-        for field in ("release_sha256", "projection_sha256"):
-            dump(path, {**partial, field: "0" * 64})
+        for field, value in (("release_sha256", "0"*64), ("projection_sha256", "0"*64),
+                             ("database", {**partial["database"], "inserted_ids": [999]}),
+                             ("backup_operation_id", "another-operation")):
+            dump(path, {**partial, field: value})
             with self.subTest(field=field), self.assertRaises(WriteGateError):
                 self.project()
 
@@ -373,6 +375,12 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual("partial", failed["status"])
         self.assertEqual("DB read back", failed["database_readback"]["status"])
         before = self.execute("select * from localtrains order by id")
+        other = path.with_name("duplicate-attempt.json")
+        dump(other, {**failed, "database": {**failed["database"], "inserted_ids": [999]}})
+        with self.assertRaisesRegex(WriteGateError, "conflicting publication attempts"):
+            dry_run_release(self.root, release_path="r2.json", database=self.db, resume_receipt=path)
+        self.assertEqual(before, self.execute("select * from localtrains order by id"))
+        other.unlink()
         resume = dry_run_release(self.root, release_path="r2.json", database=self.db, resume_receipt=path)
         retry_auth = self.authorization(resume, "resume.json")
         with (
