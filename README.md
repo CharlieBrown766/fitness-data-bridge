@@ -1,11 +1,13 @@
 > Created time: 2026-08-16 00:51
-> Modified time: 2026-12-20 00:33
+> Modified time: 2026-12-27 00:26
 
-# Fitness Data Bridge
+# Fitness Data Bridge compatibility reference
 
-This private plugin is the application boundary between the generic Fitness Planner and the workspace-owned personal Fitness database.
+Fitness Agent ships the adapters inside [the unified integration module](../fitness-planner/fitness_agent/integration). Use the [Fitness Agent entry](../fitness-planner/skills/fitness/SKILL.md) for training, reviews and application operations. The current Shujian Agent combination has one Fitness plugin.
 
-It provides:
+This repository preserves the earlier standalone implementation for existing dual-plugin installations, rollback checks and paired read-only comparisons. Keep historical inputs unchanged. New features belong in Fitness Agent. For interoperability tests set `FITNESS_PLANNER_SOURCE` to the adjacent Fitness Agent checkout and run `python -B -m unittest discover -s tests` here.
+
+## Legacy adapter contract
 
 - Xunji training, food and body-data clients, cache controls, single-slot credential import and endpoint-bound Open API read verification;
 - source-attributed RPE, rest and heart-rate facts, plus a separate full-API review conversion with name/side/completeness checks;

@@ -18,7 +18,7 @@
     "name": "Fitness Data Bridge",
     "url": "https://linear.app/shujian-agent/initiative/fitness-data-bridge-63a1dae5f6af"
   },
-  "scope": "训记 SQLite/API 来源、完整事实刷新、统计复核、去重及凭据边界；SHU-63 保留跨来源历史基线，Apple Health 另立项目。；完整半 Block 的训记事务、一次 SynFit 刷新、Calendar 整批投影与统一读回；独立提醒修复不归此操作。；Apple Health 导出读取、合并、重叠去重与派生日级事实；引用 SHU-63 的跨来源历史基线，不承载个人健康数据。；已发布半 Block Calendar 事件的独立比对、备注/闹钟原位修复、默认提醒抑制与精确读回；保持事件身份和时间。",
+  "scope": "训记 SQLite/API 来源、完整事实刷新、统计复核、去重及凭据边界；SHU-63 保留跨来源历史基线，Apple Health 另立项目。完整半 Block 的训记事务、一次 SynFit 刷新、Calendar 整批投影与统一读回；独立提醒修复不归此操作。Apple Health 导出读取、合并、重叠去重与派生日级事实；引用 SHU-63 的跨来源历史基线，不承载个人健康数据。已发布半 Block Calendar 事件的独立比对、备注/闹钟原位修复、默认提醒抑制与精确读回；保持事件身份和时间。",
   "business_parent": "shujian-agent",
   "repository": "https://github.com/CharlieBrown766/fitness-data-bridge",
   "projects": [
@@ -30,11 +30,12 @@
       "worklog_project_key": "fitness-data-bridge",
       "scope": "训记 SQLite/API 来源、完整事实刷新、统计复核、去重及凭据边界；SHU-63 保留跨来源历史基线，Apple Health 另立项目。",
       "skills": [
-        "fitness-data-bridge"
+        "fitness"
       ],
       "issue_identifiers": [
         "SHU-63",
-        "SHU-65"
+        "SHU-65",
+        "SHU-96"
       ],
       "reference_issue_identifiers": []
     },
@@ -46,11 +47,12 @@
       "worklog_project_key": "fitness-plan-publishing",
       "scope": "完整半 Block 的训记事务、一次 SynFit 刷新、Calendar 整批投影与统一读回；独立提醒修复不归此操作。",
       "skills": [
-        "fitness-data-bridge"
+        "fitness"
       ],
       "issue_identifiers": [
         "SHU-64",
-        "SHU-66"
+        "SHU-66",
+        "SHU-99"
       ],
       "reference_issue_identifiers": []
     },
@@ -62,7 +64,7 @@
       "worklog_project_key": "fitness-health",
       "scope": "Apple Health 导出读取、合并、重叠去重与派生日级事实；引用 SHU-63 的跨来源历史基线，不承载个人健康数据。",
       "skills": [
-        "fitness-data-bridge"
+        "fitness"
       ],
       "issue_identifiers": [],
       "reference_issue_identifiers": [
@@ -77,7 +79,7 @@
       "worklog_project_key": "fitness-calendar",
       "scope": "已发布半 Block Calendar 事件的独立比对、备注/闹钟原位修复、默认提醒抑制与精确读回；保持事件身份和时间。",
       "skills": [
-        "fitness-data-bridge"
+        "fitness"
       ],
       "issue_identifiers": [],
       "reference_issue_identifiers": [
